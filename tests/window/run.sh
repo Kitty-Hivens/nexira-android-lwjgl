@@ -2,7 +2,7 @@
 # run.sh [SECONDS] : compiles Window.java against the LWJGL jars, stages them with the Android natives, libglfw.so and
 # libMobileGL.so in the app's external directory on the connected phone, and starts the window test through the
 # launcher's own game host (the probe activity's `window` scenario). JDK=url|sha256|version installs the runtime from
-# that address first, for a phone that does not have one. Needs the debug APK installed and work/out filled by
+# that address first, for a phone that does not have one. INPUT=1 sends a tap, a key and a swipe while the game is up. Needs the debug APK installed and work/out filled by
 # scripts/natives.sh, scripts/glfw.sh and scripts/mobilegl.sh.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
@@ -31,5 +31,18 @@ $ADB logcat -c
 # the value holds pipes, so it is quoted for the shell on the phone
 $ADB shell "am start -n $PKG/.ProbeActivity --es host window ${JDK:+--es jdk '$JDK'}" > /dev/null
 echo "started, waiting $SECONDS_TO_RUN s"
-sleep "$SECONDS_TO_RUN"
+if [ -n "${INPUT:-}" ]; then
+  # INPUT=1 sends a tap, a key and a swipe once the game is up. Each one goes out only while the game's own screen has
+  # the focus, so nothing lands on whatever else the phone shows.
+  game_on_top() { $ADB shell dumpsys window | grep -q "mCurrentFocus=.*GameActivity"; }
+  sleep 10
+  if game_on_top; then $ADB shell input tap 1200 540; fi
+  sleep 1
+  if game_on_top; then $ADB shell input keyevent KEYCODE_A; fi
+  sleep 1
+  if game_on_top; then $ADB shell input swipe 600 500 1800 500 400; fi
+  sleep $((SECONDS_TO_RUN - 12))
+else
+  sleep "$SECONDS_TO_RUN"
+fi
 $ADB logcat -d -s NexiraProbe NexiraJvm NexiraJvm.out NexiraGlfw NexiraGame NexiraHost AndroidRuntime DEBUG | cut -c1-260
