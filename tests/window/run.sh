@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# run.sh [SECONDS] : compiles Window.java against the LWJGL jars, stages them with the Android natives, libglfw.so and
+# libMobileGL.so in the app's external directory on the connected phone, and starts the window test through the
+# launcher's own game host (the probe activity's `window` scenario). JDK=url|sha256|version installs the runtime from
+# that address first, for a phone that does not have one. Needs the debug APK installed and work/out filled by
+# scripts/natives.sh, scripts/glfw.sh and scripts/mobilegl.sh.
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
+WORK=${WORK:-$ROOT/work}
+JARS=${JARS:?directory with lwjgl-3.3.3.jar, lwjgl-glfw-3.3.3.jar and lwjgl-opengl-3.3.3.jar}
+NATIVES=${NATIVES:-$WORK/out/3.3.3/linux/arm64}
+PKG=dev.hivens.nexira
+SECONDS_TO_RUN=${1:-30}
+ADB=${ADB:-adb}
+
+STAGE=$WORK/window-stage
+rm -rf "$STAGE" && mkdir -p "$STAGE/classes"
+javac --release 8 -Xlint:-options -cp "$JARS/lwjgl-3.3.3.jar:$JARS/lwjgl-glfw-3.3.3.jar:$JARS/lwjgl-opengl-3.3.3.jar" -d "$STAGE/classes" "$HERE/Window.java"
+(cd "$STAGE/classes" && jar cf "$STAGE/window.jar" Window*.class)
+cp "$JARS/lwjgl-3.3.3.jar" "$JARS/lwjgl-glfw-3.3.3.jar" "$JARS/lwjgl-opengl-3.3.3.jar" "$STAGE/"
+cp "$NATIVES/org/lwjgl/liblwjgl.so" "$NATIVES/org/lwjgl/opengl/liblwjgl_opengl.so" "$STAGE/"
+cp "$WORK/out/libglfw.so" "$WORK/out/libMobileGL.so" "$STAGE/"
+
+DEST=/sdcard/Android/data/$PKG/files/window
+$ADB shell "rm -rf $DEST && mkdir -p $DEST"
+$ADB push "$STAGE"/*.jar "$STAGE"/*.so "$DEST/" > /dev/null
+echo "staged $(ls "$STAGE" | grep -E '\.(jar|so)$' | wc -l) files to $DEST"
+
+$ADB shell am force-stop $PKG
+$ADB logcat -c
+# the value holds pipes, so it is quoted for the shell on the phone
+$ADB shell "am start -n $PKG/.ProbeActivity --es host window ${JDK:+--es jdk '$JDK'}" > /dev/null
+echo "started, waiting $SECONDS_TO_RUN s"
+sleep "$SECONDS_TO_RUN"
+$ADB logcat -d -s NexiraProbe NexiraJvm NexiraJvm.out NexiraGlfw NexiraGame NexiraHost AndroidRuntime DEBUG | cut -c1-260
