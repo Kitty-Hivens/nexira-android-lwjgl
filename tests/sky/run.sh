@@ -5,12 +5,14 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 . "$ROOT/toolchain.env"
 WORK=${WORK:-$ROOT/work}; NDK=${NDK:-$WORK/ndk/android-ndk-$NDK_REV}
+[ -d "$NDK" ] || { echo "no NDK at $NDK: run scripts/fetch.sh first or set NDK" >&2; exit 1; }
+[ -f "$WORK/out/libMobileGL.so" ] || { echo "no $WORK/out/libMobileGL.so: run scripts/mobilegl.sh first" >&2; exit 1; }
 CC=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android${ANDROID_API}-clang
 CLOUD=$1; shift; mkdir -p "$WORK/sky"
 "$CC" -O1 -o "$WORK/skytest" "$HERE/skytest.c" -ldl
 adb shell 'mkdir -p /data/local/tmp/nxsky'
-adb push "$HERE/sky.vert" "$HERE/sky.frag" "$WORK/skytest" "$WORK/out/libMobileGL.so" /data/local/tmp/nxsky/ > /dev/null
-adb shell "cd /data/local/tmp/nxsky; chmod +x skytest; ./skytest /data/local/tmp/nxsky/libMobileGL.so sky.vert sky.frag 1280 720 $CLOUD /data/local/tmp/nxsky $*" | grep -E '^t=|^Espryt|failed'
+adb push "$HERE/sky.vert" "$HERE/sky.frag" "$HERE/cloud.frag" "$WORK/skytest" "$WORK/out/libMobileGL.so" /data/local/tmp/nxsky/ > /dev/null
+adb shell "cd /data/local/tmp/nxsky; chmod +x skytest; ./skytest /data/local/tmp/nxsky/libMobileGL.so sky.vert sky.frag cloud.frag 1280 720 $CLOUD ${STRIPS:-16} /data/local/tmp/nxsky $*" | grep -E '^t=|^Espryt|failed|cloud target|missing|ERROR: 0:[0-9]{2}'
 for t in "$@"; do
   adb pull "/data/local/tmp/nxsky/sky_$t.ppm" "$WORK/sky/" > /dev/null
   python3 - "$WORK/sky/sky_$t.ppm" <<'P'

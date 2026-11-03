@@ -5,6 +5,7 @@
 uniform vec2  uRes;
 uniform float uTime;
 uniform float uCloud;   // cloud coverage, 0 clear to 1 overcast
+uniform sampler2D uClouds;
 out vec4 fragColor;
 
 float hash11(float p) { p = fract(p * .1031); p *= p + 33.33; p *= p + p; return fract(p); }
@@ -88,14 +89,6 @@ vec3 meteors(vec2 uv, vec2 radiant) {
     return col;
 }
 
-float cloudDensity(vec3 rd, float height, float scale, float speed, float cover, int oct, float stretch) {
-    float t = height / (rd.y + .09);
-    vec2 p = rd.xz * t * scale + vec2(uTime * speed, uTime * speed * .37);
-    p.x *= stretch;
-    float n = fbm(p, oct);
-    return smoothstep(1. - cover, 1. - cover + .35, n + .05 * rd.y) * smoothstep(0., .14, rd.y);
-}
-
 void main() {
     vec2 frag = gl_FragCoord.xy;
     vec2 uv = (frag - .5 * uRes) / uRes.y;
@@ -133,22 +126,12 @@ void main() {
     vec3 col = sky + galaxy * smoothstep(-.05, .2, rd.y) + stars + moon;
     col += meteors(uv, vec2(-.25, .45)) * smoothstep(0., .2, rd.y);
 
-    // clouds: a thin high layer and a thick low one, silvered by the moon and lit orange from below
-    float cHigh = cloudDensity(rd, .55, .9, .004, uCloud * .75, 3, 1.8);
-    float cLow  = cloudDensity(rd, .18, 1.3, .010, uCloud, 4, 1.0);
-    float eps = .06;
-    float lowL  = cloudDensity(normalize(rd + vec3(moonDir.x, 0., moonDir.z) * eps), .18, 1.3, .010, uCloud, 4, 1.0);
-    float silverLow  = clamp((cLow - lowL) * 4.5 + .12 * cLow, 0., 1.);
-    float silverHigh = clamp(.3 * cHigh, 0., 1.);
-    float moonSide = smoothstep(.2, 1., dot(normalize(vec3(rd.x, 0., rd.z)), normalize(vec3(moonDir.x, 0., moonDir.z))));
-    vec3 cloudDark = vec3(.012, .016, .03);
-    vec3 glowFromCity = vec3(.20, .11, .05) * exp(-h * 7.) * (.6 + .4 * smoothstep(-.4, .9, sin(az + 2.2)));
-    vec3 lowCol  = cloudDark + glowFromCity * (1. - .5 * cLow) + vec3(.34, .40, .58) * silverLow * (.2 + .8 * moonSide);
-    vec3 highCol = cloudDark * 1.4 + vec3(.3, .36, .55) * silverHigh * (.2 + .8 * moonSide) + glowFromCity * .3;
-    float aHigh = cHigh * .55, aLow = cLow * .96;
-    col = mix(col, highCol, aHigh);
-    col = mix(col, lowCol, aLow);
-    col += vec3(.5, .55, .75) * exp(-(1. - md) * 40.) * .18 * (aHigh + aLow * .5);   // the moon bleeds through thin cloud
+    // clouds: ray marched in a pass of their own and laid over the sky here
+    vec4 cl = texture(uClouds, gl_FragCoord.xy / uRes);
+    col = col * cl.a + cl.rgb;
+    float h2 = clamp(rd.y, 0., 1.);
+    vec3 glowFromCity = vec3(.20, .11, .05) * exp(-h2 * 7.) * (.6 + .4 * smoothstep(-.4, .9, sin(az + 2.2)));
+    col += vec3(.5, .55, .75) * exp(-(1. - md) * 40.) * .12 * (1. - cl.a);   // the moon bleeds through thin cloud
 
     // ground: a ridge of mountains cut against the glow
     float ridge = .035 + .06 * fbm(vec2(az * 3.2, 4.1), 4) + .02 * fbm(vec2(az * 9., 1.7), 3);
