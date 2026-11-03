@@ -4,10 +4,10 @@ A night sky in one fragment shader, used as a load for a GL implementation on a 
 
 `run.sh` renders it headless (an EGL pbuffer, no window) through `libMobileGL.so` on the connected phone and writes PNG frames.
 
-Two things this showed about MobileGL on an Adreno 619:
+What this showed about MobileGL on an Adreno 619, timed on the GPU with `GL_TIME_ELAPSED` queries (`glFinish` returns at once on this layer, so wall clock around it measures nothing):
 
-* It compiles and runs a shader of this size at 1280x720, about 40 ms a frame.
-* A frame that takes longer than roughly 50 ms is silently dropped by the driver and reads back black, whatever the resolution: the first version of the shader did that. A load meant for a phone has to stay under it.
+* The sky pass at 1280x720 takes about 100 to 115 ms.
+* The cloud pass at 640x360 (32 strips) takes about 630 to 760 ms a frame and every frame comes out right.
+* A cloud shader that took about 1.5 s a frame rendered two frames and then the kernel GPU driver started answering `Resource deadlock would occur` (visible in logcat), after which every frame read back the stale image of the last good one. Cutting the same work into 90 strips instead of 32 changed nothing, so the limit is on the length of the batch and not on a single draw.
 
-The clouds make the test heavier on purpose and exercise more of the layer: a ray marched through a slab of 3D fractal noise whose third axis is time (so shapes grow and thin out) under a warp field, with a short march towards the moon at every step for self-shadowing and a forward-scattering phase function for the silver edges. They are drawn into an RGBA16F texture through a framebuffer object, in horizontal strips with the scissor test so that no single draw runs long enough to be dropped, and the sky pass then lays the texture over the stars. On the test phone a frame took about 150 ms for the clouds (16 strips at 640x360) and 130 ms for the sky pass.
-
+The clouds make the test heavy on purpose and exercise more of the layer: a ray marched through a slab of 3D fractal noise under a warp field, with a short march towards the moon at every step for self-shadowing and a forward-scattering phase function for the silver edges. Time only moves the noise coordinates here, so the field drifts and is stirred but does not form or dissolve. They are drawn into an RGBA16F texture through a framebuffer object, in horizontal strips with the scissor test, and the sky pass then lays the texture over the stars.

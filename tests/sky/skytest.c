@@ -30,6 +30,8 @@ FN(void, glTexImage2D, (GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, G
 FN(void, glTexParameteri, (GLenum, GLenum, GLint)) FN(void, glFramebufferTexture2D, (GLenum, GLenum, GLenum, GLuint, GLint))
 FN(GLenum, glCheckFramebufferStatus, (GLenum)) FN(void, glScissor, (GLint, GLint, GLsizei, GLsizei)) FN(void, glEnable, (GLenum))
 FN(void, glDisable, (GLenum)) FN(void, glActiveTexture, (GLenum)) FN(void, glClearColor, (float, float, float, float)) FN(void, glClear, (GLenum))
+FN(void, glGenQueries, (GLsizei, GLuint *)) FN(void, glBeginQuery, (GLenum, GLuint)) FN(void, glEndQuery, (GLenum))
+FN(void, glGetQueryObjectui64v, (GLuint, GLenum, unsigned long long *))
 #define LOAD(n) n = (t_##n)((void *(*)(const char *))gp)(#n); if (!n) { printf("missing " #n "\n"); return 2; }
 
 static char *slurp(const char *path) {
@@ -84,6 +86,7 @@ int main(int argc, char **argv) {
     LOAD(glFinish) LOAD(glReadPixels) LOAD(glGetError) LOAD(glGetString) LOAD(glGenFramebuffers) LOAD(glBindFramebuffer) LOAD(glGenTextures)
     LOAD(glBindTexture) LOAD(glTexImage2D) LOAD(glTexParameteri) LOAD(glFramebufferTexture2D) LOAD(glCheckFramebufferStatus) LOAD(glScissor)
     LOAD(glEnable) LOAD(glDisable) LOAD(glActiveTexture) LOAD(glClearColor) LOAD(glClear)
+    LOAD(glGenQueries) LOAD(glBeginQuery) LOAD(glEndQuery) LOAD(glGetQueryObjectui64v)
     printf("%s | %s\n", glGetString(0x1F01), glGetString(0x1F02));
 
     GLuint skyProg = program(argv[2], argv[3]), cloudProg = program(argv[2], argv[4]);
@@ -101,6 +104,7 @@ int main(int argc, char **argv) {
     glBindFramebuffer(0x8D40, 0);
 
     unsigned char *px = malloc((size_t)W * H * 4);
+    GLuint qry[2]; glGenQueries(2, qry);                         // GL_TIME_ELAPSED: glFinish does not wait on this driver, the queries do
     for (int i = 10; i < argc; i++) {
         float t = (float)atof(argv[i]);
         double t0 = now();
@@ -109,10 +113,12 @@ int main(int argc, char **argv) {
         glUniform2f(glGetUniformLocation(cloudProg, "uRes"), (float)CW, (float)CH);
         glUniform1f(glGetUniformLocation(cloudProg, "uTime"), t); glUniform1f(glGetUniformLocation(cloudProg, "uCloud"), cloud);
         glEnable(0x0C11 /* SCISSOR_TEST */);
+        glBeginQuery(0x88BF /* TIME_ELAPSED */, qry[0]);
         for (int k = 0; k < strips; k++) {
             int y0 = CH * k / strips, y1 = CH * (k + 1) / strips;
             glScissor(0, y0, CW, y1 - y0); glDrawArrays(0x0004, 0, 3); glFinish();
         }
+        glEndQuery(0x88BF);
         glDisable(0x0C11);
         double t1 = now();
         // pass 2: the sky over the default framebuffer
@@ -120,14 +126,20 @@ int main(int argc, char **argv) {
         glUniform2f(glGetUniformLocation(skyProg, "uRes"), (float)W, (float)H);
         glUniform1f(glGetUniformLocation(skyProg, "uTime"), t); glUniform1f(glGetUniformLocation(skyProg, "uCloud"), cloud);
         glActiveTexture(0x84C0); glBindTexture(0x0DE1, tex); glUniform1i(glGetUniformLocation(skyProg, "uClouds"), 0);
-        glDrawArrays(0x0004, 0, 3); glFinish();
+        glBeginQuery(0x88BF, qry[1]);
+        glDrawArrays(0x0004, 0, 3); glEndQuery(0x88BF); glFinish();
         double t2 = now();
+        unsigned long long nsClouds = 0, nsSky = 0;
+        glGetQueryObjectui64v(qry[0], 0x8866 /* QUERY_RESULT, waits for the GPU */, &nsClouds);
+        glGetQueryObjectui64v(qry[1], 0x8866, &nsSky);
+        double t3 = now();
         glReadPixels(0, 0, W, H, 0x1908, 0x1401, px);
         char path[512]; snprintf(path, sizeof path, "%s/sky_%s.ppm", outdir, argv[i]);
         FILE *f = fopen(path, "wb"); fprintf(f, "P6\n%d %d\n255\n", W, H);
         for (int y = H - 1; y >= 0; y--) for (int x = 0; x < W; x++) fwrite(px + ((size_t)y * W + x) * 4, 1, 3, f);
         fclose(f);
-        printf("t=%s  clouds %.0f ms (%d strips)  sky %.0f ms  glError=0x%x\n", argv[i], t1 - t0, strips, t2 - t1, glGetError());
+        printf("t=%s  gpu: clouds %.1f ms sky %.1f ms (waited %.0f ms for the queries)  cpu issue: %.0f + %.0f ms  strips %d  glError=0x%x\n",
+               argv[i], nsClouds / 1e6, nsSky / 1e6, t3 - t2, t1 - t0, t2 - t1, strips, glGetError());
     }
     return 0;
 }
