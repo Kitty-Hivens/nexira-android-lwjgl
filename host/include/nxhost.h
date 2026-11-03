@@ -38,7 +38,8 @@ typedef enum NxHostEventType
     NXHOST_EVENT_POINTER_BUTTON,    /* a = button (0 left, 1 right, 2 middle), b = 1 down or 0 up, meta */
     NXHOST_EVENT_SCROLL,            /* x, y = wheel steps */
     NXHOST_EVENT_RELATIVE_MOTION,   /* x, y = movement, counted only while the game has the cursor captured */
-    NXHOST_EVENT_TOUCH,             /* a = finger id, b = 1 down, 2 move or 0 up, x, y = window pixels, z = pressure */
+    NXHOST_EVENT_TOUCH,             /* a = finger id, unique for one touch and never given out again, b = 1 down, 2 move or 0 up,
+                                       x, y = window pixels, z = pressure */
     NXHOST_EVENT_FOCUS,             /* a = 1 gained or 0 lost */
     NXHOST_EVENT_CLOSE,             /* the player asked to close the game */
     NXHOST_EVENT_GAMEPAD_ADDED,     /* a = device id, see nxhostGetGamepad */
