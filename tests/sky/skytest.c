@@ -116,7 +116,8 @@ int main(int argc, char **argv) {
         glBeginQuery(0x88BF /* TIME_ELAPSED */, qry[0]);
         for (int k = 0; k < strips; k++) {
             int y0 = CH * k / strips, y1 = CH * (k + 1) / strips;
-            glScissor(0, y0, CW, y1 - y0); glDrawArrays(0x0004, 0, 3); glFinish();
+            glScissor(0, y0, CW, y1 - y0); glDrawArrays(0x0004, 0, 3);
+            unsigned char sync[8]; glReadPixels(0, y0, 1, 1, 0x1908, 0x1401, sync);       // glFinish returns at once here, a read does wait
         }
         glEndQuery(0x88BF);
         glDisable(0x0C11);

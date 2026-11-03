@@ -20,13 +20,31 @@ float fbm3(vec3 p, int oct) { float a = .5, s = 0.; for (int i = 0; i < oct; i++
 
 const float Y0 = .7, Y1 = 2.1;                      // the slab, in units of height above the viewer
 
+// Time as an axis of its own: two unrelated noise fields cross-faded, then the next pair, so a shape does not
+// travel, it turns into another one. Finer octaves are given a faster clock, which makes the edges boil.
+const float EVO = .09;
+float evo3(vec3 p, float tt) {
+    float i = floor(tt), f = fract(tt); f = f * f * (3. - 2. * f);
+    return mix(vnoise3(p + vec3(17.3, 31.7, 5.9) * i), vnoise3(p + vec3(17.3, 31.7, 5.9) * (i + 1.)), f);
+}
+float fbmE(vec3 p, int oct, float tt) {
+    float a = .5, s = 0., rate = 1.;
+    for (int i = 0; i < oct; i++) { s += a * evo3(p, tt * rate); p = p * 2.03 + vec3(1.7, 9.2, 4.1); a *= .5; rate *= 1.6; }
+    return s;
+}
+
 float density(vec3 p, int oct) {
     float h = (p.y - Y0) / (Y1 - Y0);
     vec3 q = p * .42;
-    // the warp stirs the whole field, and the time axis makes every shape grow and thin out on its own
-    vec3 warp = vec3(fbm3(q * .6 + vec3(0., uTime * .035, 0.), 2), fbm3(q * .6 + 7.3 + vec3(uTime * .03, 0., 0.), 2), fbm3(q * .6 + 3.9, 2)) - .5;
-    q += warp * 1.6 + vec3(uTime * .045, 0., uTime * .02);
-    float n = fbm3(vec3(q.xz, q.y * 1.4 + uTime * .05).xzy, oct);
+    // the warp stirs the field, the wind only drifts it slowly, the shapes themselves come and go
+    vec3 warp = vec3(fbm3(q * .6 + vec3(0., uTime * .02, 0.), 2), fbm3(q * .6 + 7.3 + vec3(uTime * .015, 0., 0.), 2), fbm3(q * .6 + 3.9, 2)) - .5;
+    q += warp * 1.6 + vec3(uTime * .012, 0., uTime * .006);
+    float n = fbmE(q, oct, uTime * EVO);
+    // every region has a life of its own: it forms, stands, then is eaten away raggedly and is gone
+    float ph = fract(uTime * EVO * .45 + fbm3(q * .5 + vec3(3.1, 0., 8.2), 2) * 2.2);
+    float alive = smoothstep(0., .22, ph) * smoothstep(1., .7, ph);
+    float rag = vnoise3(q * 6. + vec3(0., uTime * .5, 0.));
+    n -= (1. - alive) * (.5 + .35 * rag);
     float shape = smoothstep(0., .22, h) * smoothstep(1., .55, h);
     return clamp((n - (1. - uCloud)) * 3.2, 0., 1.) * shape;
 }
