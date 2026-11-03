@@ -41,7 +41,7 @@ float density(vec3 p, int oct) {
     q += warp * 1.6 + vec3(uTime * .012, 0., uTime * .006);
     float n = fbmE(q, oct, uTime * EVO);
     // every region has a life of its own: it forms, stands, then is eaten away raggedly and is gone
-    float ph = fract(uTime * EVO * .45 + fbm3(q * .5 + vec3(3.1, 0., 8.2), 2) * 2.2);
+    float ph = fract(uTime * EVO * .45 + fbm3(q * 1.1 + vec3(3.1, 0., 8.2), 2) * 3.);
     float alive = smoothstep(0., .22, ph) * smoothstep(1., .7, ph);
     float rag = vnoise3(q * 6. + vec3(0., uTime * .5, 0.));
     n -= (1. - alive) * (.5 + .35 * rag);
