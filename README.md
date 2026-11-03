@@ -13,6 +13,12 @@ The JNI libraries LWJGL itself carries, straight from the tagged upstream source
 | `liblwjgl_stb.so`   | stb     | Decodes an image on a device             |
 | `liblwjgl_tinyfd.so`| tinyfd  | Loads on a device                        |
 
+| Library          | What it is                                                                             | State                          |
+|------------------|----------------------------------------------------------------------------------------|--------------------------------|
+| `libMobileGL.so` | MobileGL: a desktop OpenGL 4.6 implementation, both the GL and the EGL library in one  | Creates a 4.6 core context on a device (headless), see below |
+
+`scripts/mobilegl.sh` builds it from the pinned commit of upstream (LGPL-3.0, linked dynamically so it stays replaceable). On the test phone (an Adreno 619) a headless program gets an EGL 1.5 display, a pbuffer and a 4.6 core context from it, reads back the pixel it cleared, and reports `Direct (GLES) Backend`.
+
 Not built yet, and not in the upstream source either, since upstream downloads them prebuilt: `libglfw.so` (GLFW has no Android port, so this one is our own implementation over EGL and Android input), `libopenal.so` (OpenAL Soft), `libjemalloc.so`, `libfreetype.so`.
 
 | LWJGL | Used by Minecraft | State       |
