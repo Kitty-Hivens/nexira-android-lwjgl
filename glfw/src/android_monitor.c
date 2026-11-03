@@ -9,7 +9,7 @@ static void getDisplay(int* width, int* height, float* refreshRate, float* densi
 {
     _GLFWhostState state;
 
-    _glfwHostGetState(&state);
+    nxhostGetState(&state);
     if (state.surface)
         ANativeWindow_release(state.surface);
 

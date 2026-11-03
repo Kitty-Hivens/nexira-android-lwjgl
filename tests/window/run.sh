@@ -3,7 +3,7 @@
 # libMobileGL.so in the app's external directory on the connected phone, and starts the window test through the
 # launcher's own game host (the probe activity's `window` scenario). JDK=url|sha256|version installs the runtime from
 # that address first, for a phone that does not have one. INPUT=1 sends a tap, a key and a swipe while the game is up. Needs the debug APK installed and work/out filled by
-# scripts/natives.sh, scripts/glfw.sh and scripts/mobilegl.sh.
+# scripts/natives.sh, scripts/host.sh, scripts/glfw.sh and scripts/mobilegl.sh.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 WORK=${WORK:-$ROOT/work}
@@ -19,7 +19,7 @@ javac --release 8 -Xlint:-options -cp "$JARS/lwjgl-3.3.3.jar:$JARS/lwjgl-glfw-3.
 (cd "$STAGE/classes" && jar cf "$STAGE/window.jar" Window*.class)
 cp "$JARS/lwjgl-3.3.3.jar" "$JARS/lwjgl-glfw-3.3.3.jar" "$JARS/lwjgl-opengl-3.3.3.jar" "$STAGE/"
 cp "$NATIVES/org/lwjgl/liblwjgl.so" "$NATIVES/org/lwjgl/opengl/liblwjgl_opengl.so" "$STAGE/"
-cp "$WORK/out/libglfw.so" "$WORK/out/libMobileGL.so" "$STAGE/"
+cp "$WORK/out/libnxhost.so" "$WORK/out/libglfw.so" "$WORK/out/libMobileGL.so" "$STAGE/"
 
 DEST=/sdcard/Android/data/$PKG/files/window
 $ADB shell "rm -rf $DEST && mkdir -p $DEST"

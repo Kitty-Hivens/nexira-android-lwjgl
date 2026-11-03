@@ -105,32 +105,32 @@ int _glfwTranslateModsAndroid(int meta)
 
 void _glfwDispatchHostEventAndroid(_GLFWwindow* window, const _GLFWhostEvent* event)
 {
-    int key, mods;
+    int key;
 
     switch (event->type)
     {
-        case _GLFW_HOST_EVENT_WAKE:
+        case NXHOST_EVENT_WAKE:
             break;
 
-        case _GLFW_HOST_EVENT_KEY:
+        case NXHOST_EVENT_KEY:
         {
             const int count = (int) (sizeof(_glfw.android.keycodes) / sizeof(_glfw.android.keycodes[0]));
 
-            key = event->i0 >= 0 && event->i0 < count ? _glfw.android.keycodes[event->i0] : GLFW_KEY_UNKNOWN;
+            key = event->a >= 0 && event->a < count ? _glfw.android.keycodes[event->a] : GLFW_KEY_UNKNOWN;
             _glfw.android.mods = _glfwTranslateModsAndroid(event->meta);
-            _glfwInputKey(window, key, event->i0,
-                          event->i1 ? GLFW_PRESS : GLFW_RELEASE,
+            _glfwInputKey(window, key, event->a,
+                          event->b ? GLFW_PRESS : GLFW_RELEASE,
                           _glfw.android.mods);
             break;
         }
 
-        case _GLFW_HOST_EVENT_CHAR:
-            _glfwInputChar(window, (uint32_t) event->i0, _glfw.android.mods, GLFW_TRUE);
+        case NXHOST_EVENT_TEXT:
+            _glfwInputChar(window, (uint32_t) event->a, _glfw.android.mods, GLFW_TRUE);
             break;
 
-        case _GLFW_HOST_EVENT_CURSOR:
-            _glfw.android.xcursor = event->d0;
-            _glfw.android.ycursor = event->d1;
+        case NXHOST_EVENT_POINTER_MOVE:
+            _glfw.android.xcursor = event->x;
+            _glfw.android.ycursor = event->y;
 
             if (!_glfw.android.cursorInside)
             {
@@ -139,34 +139,42 @@ void _glfwDispatchHostEventAndroid(_GLFWwindow* window, const _GLFWhostEvent* ev
             }
 
             if (window->cursorMode != GLFW_CURSOR_DISABLED)
-                _glfwInputCursorPos(window, event->d0, event->d1);
+                _glfwInputCursorPos(window, event->x, event->y);
             break;
 
-        case _GLFW_HOST_EVENT_RELATIVE:
+        case NXHOST_EVENT_RELATIVE_MOTION:
             if (window->cursorMode == GLFW_CURSOR_DISABLED)
             {
                 _glfwInputCursorPos(window,
-                                    window->virtualCursorPosX + event->d0,
-                                    window->virtualCursorPosY + event->d1);
+                                    window->virtualCursorPosX + event->x,
+                                    window->virtualCursorPosY + event->y);
             }
             break;
 
-        case _GLFW_HOST_EVENT_BUTTON:
-            mods = _glfwTranslateModsAndroid(event->meta);
-            _glfwInputMouseClick(window, event->i0, event->i1 ? GLFW_PRESS : GLFW_RELEASE, mods);
+        case NXHOST_EVENT_POINTER_BUTTON:
+            _glfwInputMouseClick(window, event->a, event->b ? GLFW_PRESS : GLFW_RELEASE,
+                                 _glfwTranslateModsAndroid(event->meta));
             break;
 
-        case _GLFW_HOST_EVENT_SCROLL:
-            _glfwInputScroll(window, event->d0, event->d1);
+        case NXHOST_EVENT_SCROLL:
+            _glfwInputScroll(window, event->x, event->y);
             break;
 
-        case _GLFW_HOST_EVENT_FOCUS:
-            _glfw.android.focused = event->i0 ? GLFW_TRUE : GLFW_FALSE;
+        case NXHOST_EVENT_FOCUS:
+            _glfw.android.focused = event->a ? GLFW_TRUE : GLFW_FALSE;
             _glfwInputWindowFocus(window, _glfw.android.focused);
             break;
 
-        case _GLFW_HOST_EVENT_CLOSE:
+        case NXHOST_EVENT_CLOSE:
             _glfwInputWindowCloseRequest(window);
+            break;
+
+        // GLFW has no touch, and gamepads are not wired to its joystick API yet
+        case NXHOST_EVENT_TOUCH:
+        case NXHOST_EVENT_GAMEPAD_ADDED:
+        case NXHOST_EVENT_GAMEPAD_REMOVED:
+        case NXHOST_EVENT_GAMEPAD_AXIS:
+        case NXHOST_EVENT_GAMEPAD_BUTTON:
             break;
     }
 }

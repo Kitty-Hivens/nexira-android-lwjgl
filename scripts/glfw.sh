@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Builds libglfw.so for Android arm64: upstream GLFW at the pinned tag, with the Android platform on top of it.
+# Needs scripts/host.sh run first: the platform is built on the host core and the library links against it.
 # The platform is the glfw/ directory (new files copied into src/) plus the patches that register it in the upstream files.
 # Usage: scripts/glfw.sh   (no version argument, the pin is versions/glfw.env)
 set -euo pipefail
@@ -28,15 +29,15 @@ for p in "$ROOT"/patches/glfw-$TAG/*.patch; do
   git -C "$SRC" apply "$p"
 done
 cp "$ROOT"/glfw/src/* "$SRC/src/"
-cp "$ROOT"/glfw/include/nxglfw.h "$SRC/include/"
+[ -f "$OUT/libnxhost.so" ] || { log "no $OUT/libnxhost.so, run scripts/host.sh first"; exit 1; }
 
 SOURCES=(context init input monitor platform vulkan window egl_context osmesa_context
          null_init null_monitor null_window null_joystick posix_time posix_thread posix_module
-         android_host android_init android_input android_joystick android_monitor android_native_stubs android_window)
+         android_init android_input android_joystick android_monitor android_native_stubs android_window)
 FLAGS=(-std=gnu11 -O2 -fPIC -fvisibility=hidden -Wall -D_GNU_SOURCE -D_GLFW_BUILD_DLL -D_GLFW_ANDROID -DNDEBUG
        "-D_GLFW_EGL_LIBRARY=\"$EGL_LIBRARY\"" "-D_GLFW_OPENGL_LIBRARY=\"$OPENGL_LIBRARY\""
        "-D_GLFW_GLESV2_LIBRARY=\"$GLESV2_LIBRARY\"" "-D_GLFW_GLESV1_LIBRARY=\"$GLESV1_LIBRARY\""
-       -I"$SRC/include" -I"$SRC/src")
+       -I"$SRC/include" -I"$SRC/src" -I"$ROOT/host/include")
 
 rm -rf "$OBJ" && mkdir -p "$OBJ" "$OUT"
 log "compile ${#SOURCES[@]} files"
@@ -46,7 +47,7 @@ done
 
 log "link libglfw.so"
 "$CC" -shared -Wl,-soname,libglfw.so -Wl,-z,noexecstack -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
-  -o "$OUT/libglfw.so" "$OBJ"/*.o -landroid -llog -ldl -lm
+  -o "$OUT/libglfw.so" "$OBJ"/*.o -L"$OUT" -lnxhost -landroid -llog -ldl -lm
 "$STRIP" --strip-unneeded "$OUT/libglfw.so"
 
 # LWJGL looks every GLFW function up by name and a call through a missing one ends the process: all of them must be exported
@@ -59,4 +60,4 @@ if [ -n "$MISSING" ]; then
 fi
 cp "$SRC/LICENSE.md" "$OUT/GLFW-LICENSE.md"
 sha256sum "$OUT/libglfw.so" > "$OUT/libglfw.so.sha256"
-log "$(du -h "$OUT/libglfw.so" | cut -f1) $OUT/libglfw.so, $(echo "$EXPORTED" | grep -c '^glfw') GLFW functions and $(echo "$EXPORTED" | grep -c '^nxglfw') host functions exported"
+log "$(du -h "$OUT/libglfw.so" | cut -f1) $OUT/libglfw.so, $(echo "$EXPORTED" | grep -c '^glfw') GLFW functions exported, needs libnxhost.so"

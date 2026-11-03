@@ -106,7 +106,7 @@ void _glfwTerminateAndroid(void)
         _glfw.android.surface = NULL;
     }
 
-    _glfw_free(_glfw.android.clipboardString);
+    free(_glfw.android.clipboardString);
     _glfwTerminateOSMesa();
     _glfwTerminateEGL();
 }

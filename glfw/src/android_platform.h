@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <android/native_window.h>
+#include <nxhost.h>
 
 #define GLFW_ANDROID_WINDOW_STATE          _GLFWwindowAndroid android;
 #define GLFW_ANDROID_LIBRARY_WINDOW_STATE  _GLFWlibraryAndroid android;
@@ -8,42 +9,10 @@
 #define GLFW_ANDROID_JOYSTICK_STATE
 #define GLFW_ANDROID_LIBRARY_JOYSTICK_STATE
 
-// What the host posts and the poll thread dispatches
+// What the host core hands over, as this platform names it
 //
-typedef enum _GLFWhostEventType
-{
-    _GLFW_HOST_EVENT_WAKE,
-    _GLFW_HOST_EVENT_KEY,
-    _GLFW_HOST_EVENT_CHAR,
-    _GLFW_HOST_EVENT_CURSOR,
-    _GLFW_HOST_EVENT_RELATIVE,
-    _GLFW_HOST_EVENT_BUTTON,
-    _GLFW_HOST_EVENT_SCROLL,
-    _GLFW_HOST_EVENT_FOCUS,
-    _GLFW_HOST_EVENT_CLOSE
-} _GLFWhostEventType;
-
-typedef struct _GLFWhostEvent
-{
-    _GLFWhostEventType  type;
-    int                 i0;
-    int                 i1;
-    int                 meta;
-    double              d0;
-    double              d1;
-} _GLFWhostEvent;
-
-// The display and the surface as the host last announced them
-//
-typedef struct _GLFWhostState
-{
-    ANativeWindow*      surface;
-    unsigned int        generation;
-    int                 displayWidth;
-    int                 displayHeight;
-    float               refreshRate;
-    float               densityDpi;
-} _GLFWhostState;
+typedef NxHostState _GLFWhostState;
+typedef NxHostEvent _GLFWhostEvent;
 
 // Android-specific per-window data
 //
@@ -152,14 +121,6 @@ EGLNativeWindowType _glfwGetEGLNativeWindowAndroid(_GLFWwindow* window);
 void _glfwGetRequiredInstanceExtensionsAndroid(char** extensions);
 GLFWbool _glfwGetPhysicalDevicePresentationSupportAndroid(VkInstance instance, VkPhysicalDevice device, uint32_t queuefamily);
 VkResult _glfwCreateWindowSurfaceAndroid(VkInstance instance, _GLFWwindow* window, const VkAllocationCallbacks* allocator, VkSurfaceKHR* surface);
-
-// The host side: state and events posted from other threads
-//
-void _glfwHostGetState(_GLFWhostState* state);
-int _glfwHostDrainEvents(_GLFWhostEvent* events, int max);
-GLFWbool _glfwHostWaitSurface(int timeoutMs);
-void _glfwHostWait(double timeout);
-void _glfwHostWake(void);
 
 // Input translation
 //

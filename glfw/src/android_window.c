@@ -93,7 +93,7 @@ static void applySurface(_GLFWwindow* window)
 {
     _GLFWhostState state;
 
-    _glfwHostGetState(&state);
+    nxhostGetState(&state);
 
     if (state.generation == _glfw.android.surfaceGeneration)
     {
@@ -154,7 +154,7 @@ static void processEvents(void)
 
     do
     {
-        count = _glfwHostDrainEvents(events, DRAIN_BATCH);
+        count = nxhostDrain(events, DRAIN_BATCH);
 
         // With no window there is nobody to tell, what the host posted by then is dropped
         if (window)
@@ -184,13 +184,13 @@ GLFWbool _glfwCreateWindowAndroid(_GLFWwindow* window,
         return GLFW_FALSE;
     }
 
-    if (!_glfwHostWaitSurface(SURFACE_WAIT_MS))
+    if (!nxhostWaitSurface(SURFACE_WAIT_MS))
     {
         _glfwInputError(GLFW_PLATFORM_ERROR, "Android: The host did not provide a surface");
         return GLFW_FALSE;
     }
 
-    _glfwHostGetState(&state);
+    nxhostGetState(&state);
     if (!state.surface)
     {
         _glfwInputError(GLFW_PLATFORM_ERROR, "Android: The surface went away while the window was created");
@@ -456,19 +456,19 @@ void _glfwPollEventsAndroid(void)
 
 void _glfwWaitEventsAndroid(void)
 {
-    _glfwHostWait(-1.0);
+    nxhostWait(-1.0);
     processEvents();
 }
 
 void _glfwWaitEventsTimeoutAndroid(double timeout)
 {
-    _glfwHostWait(timeout);
+    nxhostWait(timeout);
     processEvents();
 }
 
 void _glfwPostEmptyEventAndroid(void)
 {
-    _glfwHostWake();
+    nxhostWake();
 }
 
 void _glfwGetCursorPosAndroid(_GLFWwindow* window, double* xpos, double* ypos)
@@ -487,6 +487,8 @@ void _glfwSetCursorPosAndroid(_GLFWwindow* window, double x, double y)
 
 void _glfwSetCursorModeAndroid(_GLFWwindow* window, int mode)
 {
+    // The host core knows three modes, the values of GLFW's are not the ones it uses
+    nxhostSetCursorMode(mode == GLFW_CURSOR_DISABLED ? 2 : mode == GLFW_CURSOR_HIDDEN ? 1 : 0);
 }
 
 GLFWbool _glfwCreateCursorAndroid(_GLFWcursor* cursor,
@@ -511,13 +513,14 @@ void _glfwSetCursorAndroid(_GLFWwindow* window, _GLFWcursor* cursor)
 
 void _glfwSetClipboardStringAndroid(const char* string)
 {
-    char* copy = _glfw_strdup(string);
-    _glfw_free(_glfw.android.clipboardString);
-    _glfw.android.clipboardString = copy;
+    nxhostSetClipboard(string);
 }
 
+// The core keeps the text and hands out copies, this one lives until the next call
 const char* _glfwGetClipboardStringAndroid(void)
 {
+    free(_glfw.android.clipboardString);
+    _glfw.android.clipboardString = nxhostCopyClipboard();
     return _glfw.android.clipboardString;
 }
 
