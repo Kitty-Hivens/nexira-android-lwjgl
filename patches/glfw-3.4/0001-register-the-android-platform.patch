@@ -1,0 +1,120 @@
+diff --git i/include/GLFW/glfw3.h w/include/GLFW/glfw3.h
+index 9c55ac9..fe3149d 100644
+--- i/include/GLFW/glfw3.h
++++ w/include/GLFW/glfw3.h
+@@ -1341,6 +1341,7 @@ extern "C" {
+ #define GLFW_PLATFORM_WAYLAND       0x00060003
+ #define GLFW_PLATFORM_X11           0x00060004
+ #define GLFW_PLATFORM_NULL          0x00060005
++#define GLFW_PLATFORM_ANDROID       0x00060006
+ /*! @} */
+ 
+ #define GLFW_DONT_CARE              -1
+diff --git i/src/platform.c w/src/platform.c
+index af1b0f4..7e60e1e 100644
+--- i/src/platform.c
++++ w/src/platform.c
+@@ -44,6 +44,9 @@ static const struct
+     GLFWbool (*connect)(int,_GLFWplatform*);
+ } supportedPlatforms[] =
+ {
++#if defined(_GLFW_ANDROID)
++    { GLFW_PLATFORM_ANDROID, _glfwConnectAndroid },
++#endif
+ #if defined(_GLFW_WIN32)
+     { GLFW_PLATFORM_WIN32, _glfwConnectWin32 },
+ #endif
+@@ -68,6 +71,7 @@ GLFWbool _glfwSelectPlatform(int desiredID, _GLFWplatform* platform)
+         desiredID != GLFW_PLATFORM_COCOA &&
+         desiredID != GLFW_PLATFORM_WAYLAND &&
+         desiredID != GLFW_PLATFORM_X11 &&
++        desiredID != GLFW_PLATFORM_ANDROID &&
+         desiredID != GLFW_PLATFORM_NULL)
+     {
+         _glfwInputError(GLFW_INVALID_ENUM, "Invalid platform ID 0x%08X", desiredID);
+@@ -147,6 +151,7 @@ GLFWAPI int glfwPlatformSupported(int platformID)
+         platformID != GLFW_PLATFORM_COCOA &&
+         platformID != GLFW_PLATFORM_WAYLAND &&
+         platformID != GLFW_PLATFORM_X11 &&
++        platformID != GLFW_PLATFORM_ANDROID &&
+         platformID != GLFW_PLATFORM_NULL)
+     {
+         _glfwInputError(GLFW_INVALID_ENUM, "Invalid platform ID 0x%08X", platformID);
+@@ -170,6 +175,9 @@ GLFWAPI const char* glfwGetVersionString(void)
+     return _GLFW_MAKE_VERSION(GLFW_VERSION_MAJOR,
+                               GLFW_VERSION_MINOR,
+                               GLFW_VERSION_REVISION)
++#if defined(_GLFW_ANDROID)
++        " Android"
++#endif
+ #if defined(_GLFW_WIN32)
+         " Win32 WGL"
+ #endif
+diff --git i/src/platform.h w/src/platform.h
+index 75652dc..714d70d 100644
+--- i/src/platform.h
++++ w/src/platform.h
+@@ -90,6 +90,17 @@
+  #define GLFW_GLX_LIBRARY_CONTEXT_STATE
+ #endif
+ 
++#if defined(_GLFW_ANDROID)
++ #include "android_platform.h"
++#else
++ #define GLFW_ANDROID_WINDOW_STATE
++ #define GLFW_ANDROID_LIBRARY_WINDOW_STATE
++ #define GLFW_ANDROID_MONITOR_STATE
++ #define GLFW_ANDROID_CURSOR_STATE
++ #define GLFW_ANDROID_JOYSTICK_STATE
++ #define GLFW_ANDROID_LIBRARY_JOYSTICK_STATE
++#endif
++
+ #include "null_joystick.h"
+ 
+ #if defined(_GLFW_WIN32)
+@@ -123,6 +134,7 @@
+         GLFW_WAYLAND_WINDOW_STATE \
+         GLFW_X11_WINDOW_STATE \
+         GLFW_NULL_WINDOW_STATE \
++        GLFW_ANDROID_WINDOW_STATE \
+ 
+ #define GLFW_PLATFORM_MONITOR_STATE \
+         GLFW_WIN32_MONITOR_STATE \
+@@ -130,6 +142,7 @@
+         GLFW_WAYLAND_MONITOR_STATE \
+         GLFW_X11_MONITOR_STATE \
+         GLFW_NULL_MONITOR_STATE \
++        GLFW_ANDROID_MONITOR_STATE \
+ 
+ #define GLFW_PLATFORM_CURSOR_STATE \
+         GLFW_WIN32_CURSOR_STATE \
+@@ -137,11 +150,13 @@
+         GLFW_WAYLAND_CURSOR_STATE \
+         GLFW_X11_CURSOR_STATE \
+         GLFW_NULL_CURSOR_STATE \
++        GLFW_ANDROID_CURSOR_STATE \
+ 
+ #define GLFW_PLATFORM_JOYSTICK_STATE \
+         GLFW_WIN32_JOYSTICK_STATE \
+         GLFW_COCOA_JOYSTICK_STATE \
+-        GLFW_LINUX_JOYSTICK_STATE
++        GLFW_LINUX_JOYSTICK_STATE \
++        GLFW_ANDROID_JOYSTICK_STATE
+ 
+ #define GLFW_PLATFORM_LIBRARY_WINDOW_STATE \
+         GLFW_WIN32_LIBRARY_WINDOW_STATE \
+@@ -149,11 +164,13 @@
+         GLFW_WAYLAND_LIBRARY_WINDOW_STATE \
+         GLFW_X11_LIBRARY_WINDOW_STATE \
+         GLFW_NULL_LIBRARY_WINDOW_STATE \
++        GLFW_ANDROID_LIBRARY_WINDOW_STATE \
+ 
+ #define GLFW_PLATFORM_LIBRARY_JOYSTICK_STATE \
+         GLFW_WIN32_LIBRARY_JOYSTICK_STATE \
+         GLFW_COCOA_LIBRARY_JOYSTICK_STATE \
+-        GLFW_LINUX_LIBRARY_JOYSTICK_STATE
++        GLFW_LINUX_LIBRARY_JOYSTICK_STATE \
++        GLFW_ANDROID_LIBRARY_JOYSTICK_STATE
+ 
+ #define GLFW_PLATFORM_CONTEXT_STATE \
+         GLFW_WGL_CONTEXT_STATE \

@@ -1,0 +1,627 @@
+#include "internal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+// How long creating the window waits for the host to hand over a surface
+#define SURFACE_WAIT_MS 15000
+#define DRAIN_BATCH     256
+
+static void acquireMonitor(_GLFWwindow* window)
+{
+    _glfwInputMonitorWindow(window->monitor, window);
+}
+
+static void releaseMonitor(_GLFWwindow* window)
+{
+    if (window->monitor->window != window)
+        return;
+
+    _glfwInputMonitorWindow(window->monitor, NULL);
+}
+
+static GLFWbool createEGLSurface(_GLFWwindow* window)
+{
+    EGLint attribs[3];
+    int index = 0;
+
+    if (!window->doublebuffer)
+    {
+        attribs[index++] = EGL_RENDER_BUFFER;
+        attribs[index++] = EGL_SINGLE_BUFFER;
+    }
+    attribs[index] = EGL_NONE;
+
+    window->context.egl.surface =
+        eglCreateWindowSurface(_glfw.egl.display,
+                               window->context.egl.config,
+                               (EGLNativeWindowType) _glfw.android.surface,
+                               attribs);
+    if (window->context.egl.surface == EGL_NO_SURFACE)
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR,
+                        "Android: Failed to create window surface: 0x%04x",
+                        (unsigned int) eglGetError());
+        return GLFW_FALSE;
+    }
+
+    return GLFW_TRUE;
+}
+
+// The EGL surface dies with the native window, so it goes first and the context is let go of if this thread had it
+//
+static void releaseEGLSurface(_GLFWwindow* window)
+{
+    if (!window->context.egl.surface)
+        return;
+
+    window->android.contextWasCurrent =
+        _glfwPlatformGetTls(&_glfw.contextSlot) == window;
+
+    if (window->android.contextWasCurrent)
+        eglMakeCurrent(_glfw.egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+
+    eglDestroySurface(_glfw.egl.display, window->context.egl.surface);
+    window->context.egl.surface = EGL_NO_SURFACE;
+}
+
+static void followSurfaceSize(_GLFWwindow* window)
+{
+    int width, height;
+
+    if (!_glfw.android.surface)
+        return;
+
+    width = ANativeWindow_getWidth(_glfw.android.surface);
+    height = ANativeWindow_getHeight(_glfw.android.surface);
+    if (width <= 0 || height <= 0)
+        return;
+
+    if (window->android.width != width || window->android.height != height)
+    {
+        window->android.width = width;
+        window->android.height = height;
+        _glfwInputFramebufferSize(window, width, height);
+        _glfwInputWindowDamage(window);
+        _glfwInputWindowSize(window, width, height);
+    }
+}
+
+// Picks up what the host did to the surface since the last poll
+//
+static void applySurface(_GLFWwindow* window)
+{
+    _GLFWhostState state;
+
+    _glfwHostGetState(&state);
+
+    if (state.generation == _glfw.android.surfaceGeneration)
+    {
+        if (state.surface)
+            ANativeWindow_release(state.surface);
+        return;
+    }
+
+    _glfw.android.surfaceGeneration = state.generation;
+
+    releaseEGLSurface(window);
+
+    if (_glfw.android.surface)
+        ANativeWindow_release(_glfw.android.surface);
+    _glfw.android.surface = state.surface;
+
+    if (!_glfw.android.surface)
+    {
+        if (!window->android.iconified)
+        {
+            window->android.iconified = GLFW_TRUE;
+            _glfwInputWindowIconify(window, GLFW_TRUE);
+        }
+        return;
+    }
+
+    if (window->context.client != GLFW_NO_API &&
+        window->context.source != GLFW_OSMESA_CONTEXT_API)
+    {
+        if (createEGLSurface(window) && window->android.contextWasCurrent)
+        {
+            eglMakeCurrent(_glfw.egl.display,
+                           window->context.egl.surface,
+                           window->context.egl.surface,
+                           window->context.egl.handle);
+        }
+
+        window->android.contextWasCurrent = GLFW_FALSE;
+    }
+
+    followSurfaceSize(window);
+
+    if (window->android.iconified)
+    {
+        window->android.iconified = GLFW_FALSE;
+        _glfwInputWindowIconify(window, GLFW_FALSE);
+    }
+}
+
+static void processEvents(void)
+{
+    _GLFWhostEvent events[DRAIN_BATCH];
+    _GLFWwindow* window = _glfw.android.window;
+    int count;
+
+    if (window)
+        applySurface(window);
+
+    do
+    {
+        count = _glfwHostDrainEvents(events, DRAIN_BATCH);
+
+        // With no window there is nobody to tell, what the host posted by then is dropped
+        if (window)
+        {
+            int i;
+            for (i = 0;  i < count;  i++)
+                _glfwDispatchHostEventAndroid(window, &events[i]);
+        }
+    } while (count == DRAIN_BATCH);
+}
+
+
+//////////////////////////////////////////////////////////////////////////
+//////                       GLFW platform API                      //////
+//////////////////////////////////////////////////////////////////////////
+
+GLFWbool _glfwCreateWindowAndroid(_GLFWwindow* window,
+                                  const _GLFWwndconfig* wndconfig,
+                                  const _GLFWctxconfig* ctxconfig,
+                                  const _GLFWfbconfig* fbconfig)
+{
+    _GLFWhostState state;
+
+    if (_glfw.android.window)
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: Only one window is supported");
+        return GLFW_FALSE;
+    }
+
+    if (!_glfwHostWaitSurface(SURFACE_WAIT_MS))
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: The host did not provide a surface");
+        return GLFW_FALSE;
+    }
+
+    _glfwHostGetState(&state);
+    if (!state.surface)
+    {
+        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: The surface went away while the window was created");
+        return GLFW_FALSE;
+    }
+
+    if (_glfw.android.surface)
+        ANativeWindow_release(_glfw.android.surface);
+    _glfw.android.surface = state.surface;
+    _glfw.android.surfaceGeneration = state.generation;
+
+    window->android.width = ANativeWindow_getWidth(state.surface);
+    window->android.height = ANativeWindow_getHeight(state.surface);
+    if (window->android.width <= 0 || window->android.height <= 0)
+    {
+        window->android.width = wndconfig->width;
+        window->android.height = wndconfig->height;
+    }
+
+    window->android.visible = wndconfig->visible || window->monitor != NULL;
+    window->android.maximized = GLFW_TRUE;
+
+    if (ctxconfig->client != GLFW_NO_API)
+    {
+        if (ctxconfig->source == GLFW_OSMESA_CONTEXT_API)
+        {
+            if (!_glfwInitOSMesa())
+                return GLFW_FALSE;
+            if (!_glfwCreateContextOSMesa(window, ctxconfig, fbconfig))
+                return GLFW_FALSE;
+        }
+        else
+        {
+            // There is no native context API here, EGL is what answers for it
+            if (!_glfwInitEGL())
+                return GLFW_FALSE;
+            if (!_glfwCreateContextEGL(window, ctxconfig, fbconfig))
+                return GLFW_FALSE;
+        }
+
+        if (!_glfwRefreshContextAttribs(window, ctxconfig))
+            return GLFW_FALSE;
+    }
+
+    _glfw.android.window = window;
+
+    if (window->monitor)
+    {
+        acquireMonitor(window);
+
+        if (wndconfig->centerCursor)
+            _glfwCenterCursorInContentArea(window);
+    }
+
+    if (window->android.visible && wndconfig->focused)
+        _glfwInputWindowFocus(window, _glfw.android.focused);
+
+    return GLFW_TRUE;
+}
+
+void _glfwDestroyWindowAndroid(_GLFWwindow* window)
+{
+    if (window->monitor)
+        releaseMonitor(window);
+
+    if (_glfw.android.window == window)
+        _glfw.android.window = NULL;
+
+    if (window->context.destroy)
+        window->context.destroy(window);
+}
+
+void _glfwSetWindowTitleAndroid(_GLFWwindow* window, const char* title)
+{
+}
+
+void _glfwSetWindowIconAndroid(_GLFWwindow* window, int count, const GLFWimage* images)
+{
+}
+
+void _glfwSetWindowMonitorAndroid(_GLFWwindow* window,
+                                  _GLFWmonitor* monitor,
+                                  int xpos, int ypos,
+                                  int width, int height,
+                                  int refreshRate)
+{
+    if (window->monitor == monitor)
+        return;
+
+    if (window->monitor)
+        releaseMonitor(window);
+
+    _glfwInputWindowMonitor(window, monitor);
+
+    if (window->monitor)
+        acquireMonitor(window);
+}
+
+void _glfwGetWindowPosAndroid(_GLFWwindow* window, int* xpos, int* ypos)
+{
+    if (xpos)
+        *xpos = 0;
+    if (ypos)
+        *ypos = 0;
+}
+
+void _glfwSetWindowPosAndroid(_GLFWwindow* window, int xpos, int ypos)
+{
+}
+
+void _glfwGetWindowSizeAndroid(_GLFWwindow* window, int* width, int* height)
+{
+    if (width)
+        *width = window->android.width;
+    if (height)
+        *height = window->android.height;
+}
+
+// The window is the surface, the host decides how big that is
+//
+void _glfwSetWindowSizeAndroid(_GLFWwindow* window, int width, int height)
+{
+}
+
+void _glfwSetWindowSizeLimitsAndroid(_GLFWwindow* window,
+                                     int minwidth, int minheight,
+                                     int maxwidth, int maxheight)
+{
+}
+
+void _glfwSetWindowAspectRatioAndroid(_GLFWwindow* window, int n, int d)
+{
+}
+
+void _glfwGetFramebufferSizeAndroid(_GLFWwindow* window, int* width, int* height)
+{
+    if (width)
+        *width = window->android.width;
+    if (height)
+        *height = window->android.height;
+}
+
+void _glfwGetWindowFrameSizeAndroid(_GLFWwindow* window,
+                                    int* left, int* top,
+                                    int* right, int* bottom)
+{
+    if (left)
+        *left = 0;
+    if (top)
+        *top = 0;
+    if (right)
+        *right = 0;
+    if (bottom)
+        *bottom = 0;
+}
+
+void _glfwGetWindowContentScaleAndroid(_GLFWwindow* window, float* xscale, float* yscale)
+{
+    if (xscale)
+        *xscale = 1.f;
+    if (yscale)
+        *yscale = 1.f;
+}
+
+void _glfwIconifyWindowAndroid(_GLFWwindow* window)
+{
+}
+
+void _glfwRestoreWindowAndroid(_GLFWwindow* window)
+{
+}
+
+void _glfwMaximizeWindowAndroid(_GLFWwindow* window)
+{
+}
+
+GLFWbool _glfwWindowMaximizedAndroid(_GLFWwindow* window)
+{
+    return window->android.maximized;
+}
+
+GLFWbool _glfwWindowHoveredAndroid(_GLFWwindow* window)
+{
+    return _glfw.android.cursorInside;
+}
+
+GLFWbool _glfwFramebufferTransparentAndroid(_GLFWwindow* window)
+{
+    return GLFW_FALSE;
+}
+
+void _glfwSetWindowResizableAndroid(_GLFWwindow* window, GLFWbool enabled)
+{
+}
+
+void _glfwSetWindowDecoratedAndroid(_GLFWwindow* window, GLFWbool enabled)
+{
+}
+
+void _glfwSetWindowFloatingAndroid(_GLFWwindow* window, GLFWbool enabled)
+{
+}
+
+void _glfwSetWindowMousePassthroughAndroid(_GLFWwindow* window, GLFWbool enabled)
+{
+}
+
+float _glfwGetWindowOpacityAndroid(_GLFWwindow* window)
+{
+    return 1.f;
+}
+
+void _glfwSetWindowOpacityAndroid(_GLFWwindow* window, float opacity)
+{
+}
+
+void _glfwSetRawMouseMotionAndroid(_GLFWwindow* window, GLFWbool enabled)
+{
+}
+
+GLFWbool _glfwRawMouseMotionSupportedAndroid(void)
+{
+    return GLFW_TRUE;
+}
+
+void _glfwShowWindowAndroid(_GLFWwindow* window)
+{
+    window->android.visible = GLFW_TRUE;
+}
+
+void _glfwRequestWindowAttentionAndroid(_GLFWwindow* window)
+{
+}
+
+void _glfwHideWindowAndroid(_GLFWwindow* window)
+{
+    window->android.visible = GLFW_FALSE;
+}
+
+void _glfwFocusWindowAndroid(_GLFWwindow* window)
+{
+}
+
+GLFWbool _glfwWindowFocusedAndroid(_GLFWwindow* window)
+{
+    return _glfw.android.focused;
+}
+
+GLFWbool _glfwWindowIconifiedAndroid(_GLFWwindow* window)
+{
+    return window->android.iconified;
+}
+
+GLFWbool _glfwWindowVisibleAndroid(_GLFWwindow* window)
+{
+    return window->android.visible;
+}
+
+void _glfwPollEventsAndroid(void)
+{
+    processEvents();
+}
+
+void _glfwWaitEventsAndroid(void)
+{
+    _glfwHostWait(-1.0);
+    processEvents();
+}
+
+void _glfwWaitEventsTimeoutAndroid(double timeout)
+{
+    _glfwHostWait(timeout);
+    processEvents();
+}
+
+void _glfwPostEmptyEventAndroid(void)
+{
+    _glfwHostWake();
+}
+
+void _glfwGetCursorPosAndroid(_GLFWwindow* window, double* xpos, double* ypos)
+{
+    if (xpos)
+        *xpos = _glfw.android.xcursor;
+    if (ypos)
+        *ypos = _glfw.android.ycursor;
+}
+
+void _glfwSetCursorPosAndroid(_GLFWwindow* window, double x, double y)
+{
+    _glfw.android.xcursor = x;
+    _glfw.android.ycursor = y;
+}
+
+void _glfwSetCursorModeAndroid(_GLFWwindow* window, int mode)
+{
+}
+
+GLFWbool _glfwCreateCursorAndroid(_GLFWcursor* cursor,
+                                  const GLFWimage* image,
+                                  int xhot, int yhot)
+{
+    return GLFW_TRUE;
+}
+
+GLFWbool _glfwCreateStandardCursorAndroid(_GLFWcursor* cursor, int shape)
+{
+    return GLFW_TRUE;
+}
+
+void _glfwDestroyCursorAndroid(_GLFWcursor* cursor)
+{
+}
+
+void _glfwSetCursorAndroid(_GLFWwindow* window, _GLFWcursor* cursor)
+{
+}
+
+void _glfwSetClipboardStringAndroid(const char* string)
+{
+    char* copy = _glfw_strdup(string);
+    _glfw_free(_glfw.android.clipboardString);
+    _glfw.android.clipboardString = copy;
+}
+
+const char* _glfwGetClipboardStringAndroid(void)
+{
+    return _glfw.android.clipboardString;
+}
+
+const char* _glfwGetScancodeNameAndroid(int scancode)
+{
+    static const char* const letters[26] =
+    {
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"
+    };
+    static const char* const digits[10] =
+    {
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"
+    };
+    const int count = (int) (sizeof(_glfw.android.keycodes) / sizeof(_glfw.android.keycodes[0]));
+    int key;
+
+    if (scancode < 0 || scancode >= count)
+    {
+        _glfwInputError(GLFW_INVALID_VALUE, "Invalid scancode %i", scancode);
+        return NULL;
+    }
+
+    key = _glfw.android.keycodes[scancode];
+
+    if (key >= GLFW_KEY_A && key <= GLFW_KEY_Z)
+        return letters[key - GLFW_KEY_A];
+    if (key >= GLFW_KEY_0 && key <= GLFW_KEY_9)
+        return digits[key - GLFW_KEY_0];
+    if (key >= GLFW_KEY_KP_0 && key <= GLFW_KEY_KP_9)
+        return digits[key - GLFW_KEY_KP_0];
+
+    switch (key)
+    {
+        case GLFW_KEY_APOSTROPHE:
+            return "'";
+        case GLFW_KEY_COMMA:
+            return ",";
+        case GLFW_KEY_MINUS:
+        case GLFW_KEY_KP_SUBTRACT:
+            return "-";
+        case GLFW_KEY_PERIOD:
+        case GLFW_KEY_KP_DECIMAL:
+            return ".";
+        case GLFW_KEY_SLASH:
+        case GLFW_KEY_KP_DIVIDE:
+            return "/";
+        case GLFW_KEY_SEMICOLON:
+            return ";";
+        case GLFW_KEY_EQUAL:
+        case GLFW_KEY_KP_EQUAL:
+            return "=";
+        case GLFW_KEY_LEFT_BRACKET:
+            return "[";
+        case GLFW_KEY_RIGHT_BRACKET:
+            return "]";
+        case GLFW_KEY_KP_MULTIPLY:
+            return "*";
+        case GLFW_KEY_KP_ADD:
+            return "+";
+        case GLFW_KEY_BACKSLASH:
+            return "\\";
+        case GLFW_KEY_GRAVE_ACCENT:
+            return "`";
+    }
+
+    return NULL;
+}
+
+int _glfwGetKeyScancodeAndroid(int key)
+{
+    return _glfw.android.scancodes[key];
+}
+
+EGLenum _glfwGetEGLPlatformAndroid(EGLint** attribs)
+{
+    return 0;
+}
+
+EGLNativeDisplayType _glfwGetEGLNativeDisplayAndroid(void)
+{
+    return EGL_DEFAULT_DISPLAY;
+}
+
+EGLNativeWindowType _glfwGetEGLNativeWindowAndroid(_GLFWwindow* window)
+{
+    return (EGLNativeWindowType) _glfw.android.surface;
+}
+
+void _glfwGetRequiredInstanceExtensionsAndroid(char** extensions)
+{
+}
+
+GLFWbool _glfwGetPhysicalDevicePresentationSupportAndroid(VkInstance instance,
+                                                          VkPhysicalDevice device,
+                                                          uint32_t queuefamily)
+{
+    return GLFW_FALSE;
+}
+
+VkResult _glfwCreateWindowSurfaceAndroid(VkInstance instance,
+                                         _GLFWwindow* window,
+                                         const VkAllocationCallbacks* allocator,
+                                         VkSurfaceKHR* surface)
+{
+    return VK_ERROR_EXTENSION_NOT_PRESENT;
+}
