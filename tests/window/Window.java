@@ -22,7 +22,7 @@ public class Window {
         GLFWErrorCallback.createPrint(System.out).set();
 
         if (!glfwInit()) throw new IllegalStateException("glfwInit failed");
-        System.out.println("glfw " + glfwGetVersionString() + " platform=0x" + Integer.toHexString(glfwGetPlatform()));
+        System.out.println("glfw " + glfwGetVersionString() + " lwjgl " + org.lwjgl.Version.getVersion());
 
         long monitor = glfwGetPrimaryMonitor();
         GLFWVidMode mode = glfwGetVideoMode(monitor);
