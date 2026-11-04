@@ -65,6 +65,14 @@ static void releaseEGLSurface(_GLFWwindow* window)
     window->context.egl.surface = EGL_NO_SURFACE;
 }
 
+static void announceSize(_GLFWwindow* window)
+{
+    window->android.sizeUnannounced = GLFW_FALSE;
+    _glfwInputFramebufferSize(window, window->android.width, window->android.height);
+    _glfwInputWindowDamage(window);
+    _glfwInputWindowSize(window, window->android.width, window->android.height);
+}
+
 static void followSurfaceSize(_GLFWwindow* window)
 {
     int width, height;
@@ -81,9 +89,7 @@ static void followSurfaceSize(_GLFWwindow* window)
     {
         window->android.width = width;
         window->android.height = height;
-        _glfwInputFramebufferSize(window, width, height);
-        _glfwInputWindowDamage(window);
-        _glfwInputWindowSize(window, width, height);
+        announceSize(window);
     }
 }
 
@@ -150,7 +156,12 @@ static void processEvents(void)
     int count;
 
     if (window)
+    {
         applySurface(window);
+
+        if (window->android.sizeUnannounced)
+            announceSize(window);
+    }
 
     do
     {
@@ -209,6 +220,11 @@ GLFWbool _glfwCreateWindowAndroid(_GLFWwindow* window,
         window->android.width = wndconfig->width;
         window->android.height = wndconfig->height;
     }
+
+    // The window is the surface whatever size was asked for, and a game keeps the size it asked for until it hears
+    // otherwise. Its callbacks are set after this returns, so it hears on the first poll.
+    window->android.sizeUnannounced =
+        window->android.width != wndconfig->width || window->android.height != wndconfig->height;
 
     window->android.visible = wndconfig->visible || window->monitor != NULL;
     window->android.maximized = GLFW_TRUE;

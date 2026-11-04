@@ -24,6 +24,7 @@ typedef struct _GLFWwindowAndroid
     GLFWbool        iconified;
     GLFWbool        maximized;
     GLFWbool        contextWasCurrent;
+    GLFWbool        sizeUnannounced;
 } _GLFWwindowAndroid;
 
 // Android-specific global data
