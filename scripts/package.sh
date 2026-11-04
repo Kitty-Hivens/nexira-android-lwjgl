@@ -7,7 +7,11 @@ jar=$WORK/out/lwjgl-$VERSION-natives-android-arm64.jar
 rm -rf "$stage" && mkdir -p "$stage/linux" "$stage/META-INF/licenses"
 cp -r "$WORK/out/$VERSION/linux/arm64" "$stage/linux/"
 cp "$SRC/LICENSE.md" "$stage/META-INF/licenses/lwjgl.txt"
-tar -xzOf "$DL/libffi-$LIBFFI_VERSION.tar.gz" "libffi-$LIBFFI_VERSION/LICENSE" > "$stage/META-INF/licenses/libffi.txt"
+if [ -d "$SRC/modules/lwjgl/core/src/main/c/dyncall" ]; then
+  cp "$DYNCALL/LICENSE" "$stage/META-INF/licenses/dyncall.txt"
+else
+  tar -xzOf "$DL/libffi-$LIBFFI_VERSION.tar.gz" "libffi-$LIBFFI_VERSION/LICENSE" > "$stage/META-INF/licenses/libffi.txt"
+fi
 rm -f "$jar" && (cd "$stage" && zip -qr -X -9 "$jar" .)
 sha256sum "$jar" > "$jar.sha256"
 log "$(du -h "$jar" | cut -f1) $jar"

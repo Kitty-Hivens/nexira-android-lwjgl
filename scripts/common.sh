@@ -14,6 +14,9 @@ AR=$LLVM/bin/llvm-ar
 STRIP=$LLVM/bin/llvm-strip
 OUT=$WORK/out/$VERSION/linux/arm64
 JOBS=${JOBS:-2}
+# Releases before 3.3 call natives through dyncall and later ones through libffi, whose version follows the release
+FFI=$WORK/libffi-$LIBFFI_VERSION-android
+DYNCALL=$WORK/dyncall-android
 
 log() { echo "[$(date +%H:%M:%S)] $*"; }
 

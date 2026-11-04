@@ -39,31 +39,31 @@ The functions of `glfw3native.h` that only exist for another platform (X11, Win3
 
 Not there yet: gamepads in the joystick API (the core carries them, GLFW does not read them yet), cursor shapes, Vulkan, text input for the on-screen keyboard. LWJGL 3.4 looks up ten functions that GLFW 3.4 does not have (text preedit and a few native handles), and since 26.3 Minecraft uses SDL instead of GLFW, so its stand-in is a second layer on this core.
 
-Not built yet, and not in the upstream source either, since upstream downloads them prebuilt: `libopenal.so` (OpenAL Soft), `libjemalloc.so`, `libfreetype.so`.
+`scripts/openal.sh` builds OpenAL Soft (LGPL-2.1+, a separate replaceable library, OpenSL ES backend) and `scripts/freetype.sh` builds FreeType (FreeType License). LWJGL holds no native code of its own for these two and looks their functions up by name, so one build of each serves every release, like the host libraries. No jemalloc is built: the launcher runs LWJGL on the system allocator.
 
-| LWJGL | Used by Minecraft | State       |
-|-------|-------------------|-------------|
-| 3.3.3 | 1.21.x            | built       |
-| 3.3.1 | 1.20.x            | not yet     |
-| 3.2.2 | 1.13 to 1.16.5    | not yet     |
+| LWJGL | Used by Minecraft            | Calls natives through | State                               |
+|-------|------------------------------|-----------------------|-------------------------------------|
+| 3.4.3 | 26.3, Cleanroom on 1.12.2    | libffi 3.8.0          | built                               |
+| 3.4.1 | 26.1, 26.2                   | libffi 3.5.0          | built                               |
+| 3.3.3 | 1.20.5 to 1.21.11            | libffi 3.4.4          | built, runs Minecraft on a device   |
+| 3.3.2 | 1.20.2 to 1.20.4             | libffi 3.4.4          | built                               |
+| 3.3.1 | 1.19 to 1.20.1               | libffi 3.4.4          | built                               |
+| 3.2.2 | 1.14.3 to 1.18.2             | dyncall               | built                               |
+| 3.2.1 | 1.14 to 1.14.2, 1.14.4 on    | dyncall               | built                               |
+| 3.1.6 | 1.13                         | dyncall               | not built, no generated C upstream  |
+
+3.1.6 commits no generated C, so it first needs the Kotlin templates run with the toolchain of its time.
 
 LWJGL 2 (1.12.2 and older) is not ported: its natives are bound to X11 and GLX, so those versions need a Java layer that implements the LWJGL 2 API on LWJGL 3.
 
 ## Building
 
-Needs a Linux x86_64 host with `curl`, `unzip`, `zip`, `git` and a JDK (only for its `jni.h`).
+Needs a Linux x86_64 host with `curl`, `unzip`, `zip`, `git`, `cmake`, `ninja`, `python3` and a JDK (only for its `jni.h`).
 
-    scripts/fetch.sh 3.3.3
-    scripts/libffi.sh 3.3.3
-    scripts/natives.sh 3.3.3
-    scripts/package.sh 3.3.3
-    scripts/host.sh
-    scripts/glfw.sh
+    scripts/build.sh 3.3.3
 
-The result is `work/out/lwjgl-<version>-natives-android-arm64.jar` (and `work/out/libglfw.so`), laid out as `linux/arm64/<module path>` the way LWJGL looks for natives on the class path, with the licences of what is inside. `WORK` moves the work directory, `NDK` points at an NDK that is already unpacked, `JOBS` sets the parallelism.
+Everything lands under `work/out`: `lwjgl-<version>-natives-android-arm64.jar` and `nexira-host-natives-android-arm64.jar`, each with a `.sha256` file. `WORK` moves the work directory, `NDK` points at an NDK already there, `JOBS` sets the parallelism. The steps can also run on their own, see `scripts/build.sh` for the order.
 
-liburing is left out: an app cannot use io_uring and nothing in Minecraft calls it. `libffi` is built here because the one the upstream build fetches is not for bionic.
+## Releases
 
-## Licences
-
-The scripts are BSD 3-Clause, the licence of LWJGL. The archive carries the LWJGL and libffi licences in `META-INF/licenses`. OpenAL Soft will be LGPL and is linked dynamically so it can be replaced.
+A release is a tag `lwjgl-<version>` (for example `lwjgl-3.3.3`). The workflow builds it and attaches both archives and their SHA-256 files. The launcher pins the digests in its own source, with `scripts/pin-android-natives.py`.

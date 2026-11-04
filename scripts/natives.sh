@@ -5,7 +5,6 @@
 . "$(dirname "$0")/common.sh"
 M=$SRC/modules/lwjgl
 JNI=$(jni_include)
-FFI=$WORK/libffi-android
 mkdir -p "$OUT"
 
 COMMON=(-std=gnu11 -O2 -fPIC -pthread -DNDEBUG -DLWJGL_LINUX -DLWJGL_arm64 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -D_GNU_SOURCE
@@ -35,15 +34,27 @@ build() {
 }
 
 shopt -s nullglob
-VS=$SRC/config/linux/version.script
+# Without the memcpy wrapper some releases name: it picks a glibc symbol version and bionic has none
+VS=$WORK/obj/$VERSION/version.script
+mkdir -p "$WORK/obj/$VERSION"
+grep -v __wrap_memcpy "$SRC/config/linux/version.script" > "$VS"
 
-# core: LWJGL's own natives plus libffi. liburing is left out (io_uring is not available to an app).
+# core: LWJGL's own natives plus what it calls natives through. liburing is left out (io_uring is not available to an app).
 CORE=("$M"/core/src/main/c/*.c "$M"/core/src/generated/c/*.c)
 for f in "$M"/core/src/generated/c/linux/*.c; do
   case $f in *liburing*) ;; *) CORE+=("$f") ;; esac
 done
-build lwjgl org/lwjgl -I"$M/core/src/main/c/libffi" -I"$M/core/src/main/c/libffi/aarch64" -- "${CORE[@]}" -- \
-  -Wl,--version-script,"$VS" "$FFI/lib/libffi.a" -ldl -llog
+# Some releases wrap functions bionic gained after the API level built for
+COMPAT=(-include "$ROOT/scripts/compat/bionic_uio.h" -I"$ROOT/scripts/compat/x11")
+if [ -d "$M/core/src/main/c/dyncall" ]; then
+  [ -f "$DYNCALL/libdyncall_s.a" ] || { log "no dyncall at $DYNCALL, run scripts/dyncall.sh first"; exit 1; }
+  build lwjgl org/lwjgl "${COMPAT[@]}" -I"$M/core/src/main/c/dyncall" -- "${CORE[@]}" "$ROOT/scripts/compat/dl_library_path.c" -- \
+    -Wl,--version-script,"$VS" "$DYNCALL/libdyncallback_s.a" "$DYNCALL/libdyncall_s.a" "$DYNCALL/libdynload_s.a" -ldl -llog
+else
+  [ -f "$FFI/lib/libffi.a" ] || { log "no libffi at $FFI, run scripts/libffi.sh first"; exit 1; }
+  build lwjgl org/lwjgl "${COMPAT[@]}" -I"$M/core/src/main/c/libffi" -I"$M/core/src/main/c/libffi/aarch64" -- "${CORE[@]}" -- \
+    -Wl,--version-script,"$VS" "$FFI/lib/libffi.a" -ldl -llog
+fi
 
 GL=()
 for f in "$M"/opengl/src/generated/c/*.c; do

@@ -7,17 +7,18 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 WORK=${WORK:-$ROOT/work}
-JARS=${JARS:?directory with lwjgl-3.3.3.jar, lwjgl-glfw-3.3.3.jar and lwjgl-opengl-3.3.3.jar}
-NATIVES=${NATIVES:-$WORK/out/3.3.3/linux/arm64}
+VERSION=${VERSION:-3.3.3}
+JARS=${JARS:?directory with lwjgl-$VERSION.jar, lwjgl-glfw-$VERSION.jar and lwjgl-opengl-$VERSION.jar}
+NATIVES=${NATIVES:-$WORK/out/$VERSION/linux/arm64}
 PKG=dev.hivens.nexira
 SECONDS_TO_RUN=${1:-30}
 ADB=${ADB:-adb}
 
 STAGE=$WORK/window-stage
 rm -rf "$STAGE" && mkdir -p "$STAGE/classes"
-javac --release 8 -Xlint:-options -cp "$JARS/lwjgl-3.3.3.jar:$JARS/lwjgl-glfw-3.3.3.jar:$JARS/lwjgl-opengl-3.3.3.jar" -d "$STAGE/classes" "$HERE/Window.java"
+javac --release 8 -Xlint:-options -cp "$JARS/lwjgl-$VERSION.jar:$JARS/lwjgl-glfw-$VERSION.jar:$JARS/lwjgl-opengl-$VERSION.jar" -d "$STAGE/classes" "$HERE/Window.java"
 (cd "$STAGE/classes" && jar cf "$STAGE/window.jar" Window*.class)
-cp "$JARS/lwjgl-3.3.3.jar" "$JARS/lwjgl-glfw-3.3.3.jar" "$JARS/lwjgl-opengl-3.3.3.jar" "$STAGE/"
+cp "$JARS/lwjgl-$VERSION.jar" "$JARS/lwjgl-glfw-$VERSION.jar" "$JARS/lwjgl-opengl-$VERSION.jar" "$STAGE/"
 cp "$NATIVES/org/lwjgl/liblwjgl.so" "$NATIVES/org/lwjgl/opengl/liblwjgl_opengl.so" "$STAGE/"
 cp "$WORK/out/libnxhost.so" "$WORK/out/libglfw.so" "$WORK/out/libMobileGL.so" "$STAGE/"
 

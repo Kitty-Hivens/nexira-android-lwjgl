@@ -3,9 +3,8 @@
 # build fetches a prebuilt one that is not for bionic.
 . "$(dirname "$0")/common.sh"
 verify "$DL/libffi-$LIBFFI_VERSION.tar.gz" "$LIBFFI_SHA256"
-FFI=$WORK/libffi-android
 [ -f "$FFI/lib/libffi.a" ] && { log "libffi already built"; exit 0; }
-build=$WORK/libffi-build
+build=$WORK/libffi-$LIBFFI_VERSION-build
 rm -rf "$build" "$FFI" && mkdir -p "$build" "$FFI"
 tar -xzf "$DL/libffi-$LIBFFI_VERSION.tar.gz" -C "$build" --strip-components=1
 cd "$build"
