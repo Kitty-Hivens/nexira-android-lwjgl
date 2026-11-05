@@ -20,10 +20,16 @@ NOLFS=(-c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false
 if [ ! -d "$SRC/.git" ]; then
   git "${NOLFS[@]}" clone --no-checkout "$UPSTREAM" "$SRC"
 fi
+# Always start from the pinned tree so the patches apply to what they were made against
+git -C "$SRC" "${NOLFS[@]}" reset -q --hard
 git -C "$SRC" "${NOLFS[@]}" checkout -q "$COMMIT"
 git -C "$SRC" "${NOLFS[@]}" submodule update --init --depth 1 --recommend-shallow --jobs "$JOBS"
 # glslang wants the SPIR-V tools beside it, which its own script fetches at the versions it was tested with.
 [ -d "$SRC/3rdparty/glslang/External/spirv-tools/source" ] || (cd "$SRC/3rdparty/glslang" && python3 update_glslang_sources.py)
+
+for p in "$ROOT"/patches/mobilegl/*.patch; do
+  git -C "$SRC" "${NOLFS[@]}" apply "$p"
+done
 
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$MOBILEGL_API \

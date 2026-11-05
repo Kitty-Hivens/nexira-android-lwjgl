@@ -3,8 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// How long creating the window waits for the host to hand over a surface
-#define SURFACE_WAIT_MS 15000
+#define SURFACE_WAIT_MS 1000
 #define DRAIN_BATCH     256
 
 static void acquireMonitor(_GLFWwindow* window)
@@ -195,17 +194,14 @@ GLFWbool _glfwCreateWindowAndroid(_GLFWwindow* window,
         return GLFW_FALSE;
     }
 
-    if (!nxhostWaitSurface(SURFACE_WAIT_MS))
+    // A surface exists only while the game is on screen, and a player may look at something else while a game loads.
+    // So there is no limit to this wait: the game stays here until they come back, and the host can still end it.
+    for (;;)
     {
-        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: The host did not provide a surface");
-        return GLFW_FALSE;
-    }
-
-    nxhostGetState(&state);
-    if (!state.surface)
-    {
-        _glfwInputError(GLFW_PLATFORM_ERROR, "Android: The surface went away while the window was created");
-        return GLFW_FALSE;
+        nxhostWaitSurface(SURFACE_WAIT_MS);
+        nxhostGetState(&state);
+        if (state.surface)
+            break;
     }
 
     if (_glfw.android.surface)

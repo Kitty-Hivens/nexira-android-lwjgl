@@ -1,0 +1,128 @@
+Answer a proxy texture query with the size that was asked for, or zero when the device cannot serve it.
+A proxy glTexImage recorded nothing, so every probe read a width of 0: 1.12 ends up with a largest texture of -1 and no atlas fits.
+
+diff --git i/MobileGL/MG_Impl/GLImpl/Texture/GL_Texture.cpp w/MobileGL/MG_Impl/GLImpl/Texture/GL_Texture.cpp
+index 4a034df1..4627c391 100644
+--- i/MobileGL/MG_Impl/GLImpl/Texture/GL_Texture.cpp
++++ w/MobileGL/MG_Impl/GLImpl/Texture/GL_Texture.cpp
+@@ -2197,7 +2197,8 @@ namespace MobileGL::MG_Impl::GLImpl {
+ 
+         // Allocate in TextureObject
+         if (isProxy) {
+-            MGLOG_D("%s: isProxy = true, not allocating", __func__);
++            TextureImpl::pProxyTextureManager->RecordRequest(textureUploadTarget, level, {width, height, depth});
++            return;
+         } else {
+             DiscardMipmapChainOnBaseRespecification(textureMipmapObject, textureUploadTarget, level);
+             textureMipmapObject->AllocateStorage(textureUploadTarget, level, {{width, height, depth}, internalBytes});
+@@ -2345,7 +2346,8 @@ namespace MobileGL::MG_Impl::GLImpl {
+ 
+         // Allocate in TextureObject
+         if (isProxy) {
+-            MGLOG_D("%s: isProxy = true, not allocating", __func__);
++            TextureImpl::pProxyTextureManager->RecordRequest(textureUploadTarget, level, {width, height, 1});
++            return;
+         } else {
+             MGLOG_D("%s: Allocating %d bytes at mip %d", __func__, internalBytes, level);
+             DiscardMipmapChainOnBaseRespecification(textureMipmapObject, textureUploadTarget, level);
+@@ -2460,6 +2462,10 @@ namespace MobileGL::MG_Impl::GLImpl {
+         MOBILEGL_ASSERT(nullptr != static_cast<MG_State::GLState::TextureObjectMipmap*>(textureObject.get()),
+                         "Texture object here should always be an object with mipmap");
+         auto textureMipmapObject = static_cast<MG_State::GLState::TextureObjectMipmap*>(textureObject.get());
++        if (isProxy) {
++            TextureImpl::pProxyTextureManager->RecordRequest(textureUploadTarget, level, {width, 1, 1});
++            return;
++        }
+         if (!isProxy) {
+             DiscardMipmapChainOnBaseRespecification(textureMipmapObject, textureUploadTarget, level);
+             textureMipmapObject->AllocateStorage(textureUploadTarget, level, {{width, 1, 1}, internalBytes});
+@@ -2905,7 +2911,9 @@ namespace MobileGL::MG_Impl::GLImpl {
+         case GL_TEXTURE_HEIGHT:
+         case GL_TEXTURE_DEPTH: {
+             const SizeT axis = pname == GL_TEXTURE_WIDTH ? 0 : (pname == GL_TEXTURE_HEIGHT ? 1 : 2);
+-            if (storageType == TextureStorageType::Mipmap && mipmapObject != nullptr) {
++            if (isProxy) {
++                value = TextureImpl::pProxyTextureManager->GetRequestAnswer(uploadTarget, level)[axis];
++            } else if (storageType == TextureStorageType::Mipmap && mipmapObject != nullptr) {
+                 value = mipmapObject->GetMipmapTexelSize(uploadTarget, level)[axis];
+             } else if (storageType == TextureStorageType::Buffer) {
+                 // A buffer texture is one-dimensional.
+diff --git i/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.cpp w/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.cpp
+index 156f7d76..7f2d1bb6 100644
+--- i/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.cpp
++++ w/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.cpp
+@@ -7,6 +7,7 @@
+ // End of Source File Header
+ 
+ #include "ProxyTexture.h"
++#include <MG_Backend/BackendObjects.h>
+ #include <MG_State/GLState/TextureState/TextureObject1D.h>
+ #include <MG_State/GLState/TextureState/TextureObject2D.h>
+ #include <MG_State/GLState/TextureState/TextureObject2DCube.h>
+@@ -87,4 +88,41 @@ namespace MobileGL::MG_Impl::GLImpl::TextureImpl {
+         static SharedPtr<MG_State::GLState::ITextureObject> nullTextureObject = nullptr;
+         return nullTextureObject;
+     }
++
++    static Bool ProxySizeFitsBackend(TextureUploadTarget target, const IntVec3& size) {
++        MG_Backend::DynamicBackendParameters limits{};
++        if (MG_Backend::pActiveBackendObject) {
++            limits = MG_Backend::pActiveBackendObject->GetDynamicParameters();
++        }
++        switch (target) {
++        case TextureUploadTarget::ProxyTexture3D:
++            return size.x() <= limits.Max3DTextureSize && size.y() <= limits.Max3DTextureSize &&
++                   size.z() <= limits.Max3DTextureSize;
++        case TextureUploadTarget::ProxyCubeMap:
++            return size.x() <= limits.MaxCubeMapTextureSize && size.y() <= limits.MaxCubeMapTextureSize;
++        case TextureUploadTarget::ProxyCubeMapArray:
++            return size.x() <= limits.MaxCubeMapTextureSize && size.y() <= limits.MaxCubeMapTextureSize &&
++                   size.z() <= limits.MaxArrayTextureLayers;
++        case TextureUploadTarget::ProxyTexture1DArray:
++            return size.x() <= limits.MaxTextureSize && size.y() <= limits.MaxArrayTextureLayers;
++        case TextureUploadTarget::ProxyTexture2DArray:
++        case TextureUploadTarget::ProxyTexture2DMultisampleArray:
++            return size.x() <= limits.MaxTextureSize && size.y() <= limits.MaxTextureSize &&
++                   size.z() <= limits.MaxArrayTextureLayers;
++        default:
++            return size.x() <= limits.MaxTextureSize && size.y() <= limits.MaxTextureSize;
++        }
++    }
++
++    void ProxyTextureManager::RecordRequest(TextureUploadTarget target, GLint level, IntVec3 size) {
++        m_requestAnswers[target] = {level, ProxySizeFitsBackend(target, size) ? size : IntVec3{0, 0, 0}};
++    }
++
++    IntVec3 ProxyTextureManager::GetRequestAnswer(TextureUploadTarget target, GLint level) const {
++        auto it = m_requestAnswers.find(target);
++        if (it == m_requestAnswers.end() || it->second.level != level) {
++            return IntVec3{0, 0, 0};
++        }
++        return it->second.size;
++    }
+ } // namespace MobileGL::MG_Impl::GLImpl::TextureImpl
+diff --git i/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.h w/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.h
+index f83f3faf..edaac233 100644
+--- i/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.h
++++ w/MobileGL/MG_Impl/GLImpl/Texture/ProxyTexture.h
+@@ -19,8 +19,20 @@ namespace MobileGL::MG_Impl::GLImpl::TextureImpl {
+             TextureUploadTarget target);
+         const SharedPtr<MG_State::GLState::ITextureObject>& GetProxyTextureObject(TextureUploadTarget target);
+ 
++        // GL 4.6 core 8.22: a proxy image holds no texels, and its level queries answer the size that was
++        // asked for when the implementation could serve it and zero when it could not. An application
++        // probing for its largest texture reads exactly that, so the answer has to outlive the call.
++        void RecordRequest(TextureUploadTarget target, GLint level, IntVec3 size);
++        IntVec3 GetRequestAnswer(TextureUploadTarget target, GLint level) const;
++
+     private:
++        struct RequestAnswer {
++            GLint level = 0;
++            IntVec3 size{0, 0, 0};
++        };
++
+         UnorderedMap<TextureUploadTarget, SharedPtr<MG_State::GLState::ITextureObject>> m_proxyTexturesMap;
++        UnorderedMap<TextureUploadTarget, RequestAnswer> m_requestAnswers;
+     };
+ 
+     extern UniquePtr<ProxyTextureManager>& pProxyTextureManager;
