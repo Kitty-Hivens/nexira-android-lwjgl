@@ -1,0 +1,51 @@
+Never hand a compatibility context to the backend, and answer for the GL functions that have no draw path.
+MobileGL accepts the compatibility bit with no fixed-function pipeline behind it, so the probe passed and the emulation never ran. LWJGL treats one missing function as its whole GL version missing.
+
+diff --git i/SimpleFPEWrapper/egl_dispatch.cpp w/SimpleFPEWrapper/egl_dispatch.cpp
+index 799c2bf..4838565 100644
+--- i/SimpleFPEWrapper/egl_dispatch.cpp
++++ w/SimpleFPEWrapper/egl_dispatch.cpp
+@@ -188,6 +188,10 @@ SfpewEglContextAttributes sfpewClassifyEglContextAttributes(const EGLint* attrib
+ }
+ 
+ bool sfpewCanCreateNativeCompatibilityContext(EGLDisplay dpy, EGLConfig config, const EGLint* attribs) {
++    // MobileGL takes the compatibility bit as a label and has no fixed-function pipeline behind it, so a context it
++    // creates proves nothing, and the game would draw through stubs. The wrapper does that work for every backend here.
++    if (dpy != EGL_NO_DISPLAY) return false;
++
+     if (g_eglFuncs.eglBindAPI == nullptr || g_eglFuncs.eglCreateContext == nullptr ||
+         g_eglFuncs.eglDestroyContext == nullptr) {
+         return false;
+diff --git i/SimpleFPEWrapper/lookup.cpp w/SimpleFPEWrapper/lookup.cpp
+index 5d0341f..d1ca716 100644
+--- i/SimpleFPEWrapper/lookup.cpp
++++ w/SimpleFPEWrapper/lookup.cpp
+@@ -52,6 +52,17 @@
+         return (__eglMustCastToProperFunctionPointerType)wrapped;                                                      \
+     }
+ 
++// Colour index mode and packed vertex attributes have no draw path here and no game reaches them, but LWJGL treats a
++// missing one as the whole GL version missing, and then does not load that version's other functions, glGetString among them.
++static void sfpewNoDrawPath() {}
++static const char* const kNoDrawPathNames[] = {
++    "glClearIndex", "glIndexi", "glIndexub", "glIndexs", "glIndexf", "glIndexd", "glIndexiv", "glIndexubv", "glIndexsv", "glIndexfv", "glIndexdv", "glIndexMask",
++    "glVertexP2ui", "glVertexP3ui", "glVertexP4ui", "glVertexP2uiv", "glVertexP3uiv", "glVertexP4uiv",
++    "glTexCoordP1ui", "glTexCoordP2ui", "glTexCoordP3ui", "glTexCoordP4ui", "glTexCoordP1uiv", "glTexCoordP2uiv", "glTexCoordP3uiv", "glTexCoordP4uiv",
++    "glMultiTexCoordP1ui", "glMultiTexCoordP2ui", "glMultiTexCoordP3ui", "glMultiTexCoordP4ui", "glMultiTexCoordP1uiv", "glMultiTexCoordP2uiv", "glMultiTexCoordP3uiv", "glMultiTexCoordP4uiv",
++    "glNormalP3ui", "glNormalP3uiv", "glColorP3ui", "glColorP4ui", "glColorP3uiv", "glColorP4uiv", "glSecondaryColorP3ui", "glSecondaryColorP3uiv",
++};
++
+ SFPEW_APIENTRY __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
+     if (!name) return nullptr;
+ 
+@@ -1069,6 +1080,10 @@ SFPEW_APIENTRY __eglMustCastToProperFunctionPointerType eglGetProcAddress(const
+     GETPROC(glDisableClientState, name)
+     GETPROC(glGetFloatv, name)
+ 
++    for (const char* noDrawPath : kNoDrawPathNames) {
++        if (std::strcmp(noDrawPath, name) == 0) return (__eglMustCastToProperFunctionPointerType)sfpewNoDrawPath;
++    }
++
+     if (!sfpewEnsureBackend() || g_eglFuncs.eglGetProcAddress == nullptr) {
+         return nullptr;
+     }

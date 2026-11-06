@@ -16,8 +16,13 @@ log() { echo "[$(date +%H:%M:%S)] $*"; }
 if [ ! -d "$SRC/.git" ]; then
   git clone --no-checkout "$UPSTREAM" "$SRC"
 fi
+# Always start from the pinned tree so the patches apply to what they were made against
+git -C "$SRC" reset -q --hard
 git -C "$SRC" checkout -q "$COMMIT"
 git -C "$SRC" submodule update --init --depth 1 --recommend-shallow --jobs "$JOBS"
+for p in "$ROOT"/patches/sfpew/*.patch; do
+  git -C "$SRC" apply "$p"
+done
 
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-$SFPEW_API \
