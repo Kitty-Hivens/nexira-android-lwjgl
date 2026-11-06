@@ -16,10 +16,13 @@ The JNI libraries LWJGL itself carries, straight from the tagged upstream source
 | Library          | What it is                                                                             | State                          |
 |------------------|----------------------------------------------------------------------------------------|--------------------------------|
 | `libMobileGL.so` | MobileGL: a desktop OpenGL 4.6 implementation, both the GL and the EGL library in one  | Creates a 4.6 core context on a device (headless), see below |
+| `libSimpleFPEWrapper.so` | SimpleFPEWrapper: the fixed-function pipeline and GLSL 1.x over a core GL or GLES 3, what the game opens for GL and EGL | Built, not yet run on a device |
 | `libnxhost.so`   | The host core: surface, display, input events, gamepads, clipboard. Knows nothing of GLFW or SDL | Runs on a device under libglfw |
 | `libglfw.so`     | GLFW 3.4 with a platform of our own for Android, a thin layer over the host core, see below | Runs on a device, draws and takes input |
 
 `scripts/mobilegl.sh` builds it from the pinned commit of upstream (LGPL-3.0, linked dynamically so it stays replaceable). On the test phone (an Adreno 619) a headless program gets an EGL 1.5 display, a pbuffer and a 4.6 core context from it, reads back the pixel it cleared, and reports `Direct (GLES) Backend`.
+
+MobileGL is core profile only, and everything before 1.17 draws with the fixed-function pipeline and legacy shaders. `scripts/sfpew.sh` builds SimpleFPEWrapper from its pinned commit (LGPL-3.0, linked dynamically) for that. The backend is whatever library `SFPEW_EGL` names. A context asking for the core profile gets the backend's own functions, so a modern game goes through it untouched.
 
 ## The host core
 
@@ -33,7 +36,7 @@ GLFW has no Android backend, so `scripts/glfw.sh` takes upstream GLFW at the pin
 
 There is exactly one window and it is the surface, so setting its size does nothing, the surface decides. When the surface goes away the EGL surface is destroyed and made again for the next one, and the context is made current again if it was current on the polling thread. Creating the window waits up to 15 seconds for the host to hand over a surface.
 
-The context code opens `libMobileGL.so` for EGL and for desktop GL. An app cannot rely on a bare library name being found from where the game's JVM runs, so the host loads `libMobileGL.so` by its absolute path first, and the later open by name finds it loaded. Android has no native context API, so a request for one is answered with EGL.
+The context code opens `libSimpleFPEWrapper.so` for EGL and for desktop GL. An app cannot rely on a bare library name being found from where the game's JVM runs, so the host loads it by its absolute path first, and the later open by name finds it loaded. Android has no native context API, so a request for one is answered with EGL.
 
 The functions of `glfw3native.h` that only exist for another platform (X11, Win32, Cocoa, Wayland, GLX, WGL) are exported and answer the way upstream does when that platform was not initialised: an error and a null, because LWJGL looks every function up by name and a call through a missing one ends the process.
 

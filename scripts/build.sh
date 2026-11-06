@@ -14,6 +14,7 @@ fi
 "$S/host.sh"
 "$S/glfw.sh"
 "$S/mobilegl.sh"
+"$S/sfpew.sh"
 "$S/openal.sh"
 "$S/freetype.sh"
 "$S/package-host.sh"
