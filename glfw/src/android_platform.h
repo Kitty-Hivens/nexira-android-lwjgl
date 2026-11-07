@@ -38,6 +38,7 @@ typedef struct _GLFWlibraryAndroid
     GLFWbool        cursorInside;
     double          xcursor;
     double          ycursor;
+    GLFWbool        cursorWarped;
     int             mods;
     char*           clipboardString;
     int16_t         keycodes[320];

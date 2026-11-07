@@ -160,6 +160,16 @@ static void processEvents(void)
 
         if (window->android.sizeUnannounced)
             announceSize(window);
+
+        // A desktop system reports a warped cursor as a move on the next poll, and games count on it: Cleanroom skips
+        // the next two moves after letting the mouse go, one of them meant to be this one, and without it a finger's
+        // first tap on a menu lands where the cursor was put instead of where the finger is
+        if (_glfw.android.cursorWarped)
+        {
+            _glfw.android.cursorWarped = GLFW_FALSE;
+            if (window->cursorMode != GLFW_CURSOR_DISABLED)
+                _glfwInputCursorPos(window, _glfw.android.xcursor, _glfw.android.ycursor);
+        }
     }
 
     do
@@ -495,6 +505,7 @@ void _glfwSetCursorPosAndroid(_GLFWwindow* window, double x, double y)
 {
     _glfw.android.xcursor = x;
     _glfw.android.ycursor = y;
+    _glfw.android.cursorWarped = GLFW_TRUE;
 }
 
 void _glfwSetCursorModeAndroid(_GLFWwindow* window, int mode)
