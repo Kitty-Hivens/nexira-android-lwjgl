@@ -18,6 +18,7 @@ if [ ! -d "$SRC/.git" ]; then
 fi
 # Always start from the pinned tree so the patches apply to what they were made against
 git -C "$SRC" reset -q --hard
+git -C "$SRC" clean -q -fd
 git -C "$SRC" checkout -q "$COMMIT"
 git -C "$SRC" submodule update --init --depth 1 --recommend-shallow --jobs "$JOBS"
 for p in "$ROOT"/patches/sfpew/*.patch; do

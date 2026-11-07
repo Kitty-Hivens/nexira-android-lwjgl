@@ -1,0 +1,392 @@
+diff --git c/CMakeLists.txt i/CMakeLists.txt
+index 2b91e73..e1bcf42 100644
+--- c/CMakeLists.txt
++++ i/CMakeLists.txt
+@@ -118,6 +118,7 @@ add_subdirectory(3rdparty/SPIRV-Cross EXCLUDE_FROM_ALL)
+ add_library(${CMAKE_PROJECT_NAME} SHARED
+         SimpleFPEWrapper/init.cpp
+         SimpleFPEWrapper/multidraw.cpp
++        SimpleFPEWrapper/indirect.cpp
+         SimpleFPEWrapper/getter_version_strings.cpp
+         SimpleFPEWrapper/fbo.cpp
+         SimpleFPEWrapper/texture_binding.cpp
+diff --git c/SimpleFPEWrapper/backend/loader.cpp i/SimpleFPEWrapper/backend/loader.cpp
+index 3156750..3575910 100644
+--- c/SimpleFPEWrapper/backend/loader.cpp
++++ i/SimpleFPEWrapper/backend/loader.cpp
+@@ -354,6 +354,8 @@ namespace SFPEW::Utils::BackendLoader {
+             INIT_BACKENDGL_FUNC(glDispatchComputeIndirect)
+             INIT_BACKENDGL_FUNC(glDrawArraysIndirect)
+             INIT_BACKENDGL_FUNC(glDrawElementsIndirect)
++            INIT_BACKENDGL_FUNC(glMultiDrawArraysIndirect)
++            INIT_BACKENDGL_FUNC(glMultiDrawElementsIndirect)
+             INIT_BACKENDGL_FUNC(glFramebufferParameteri)
+             INIT_BACKENDGL_FUNC(glGetFramebufferParameteriv)
+             INIT_BACKENDGL_FUNC(glGetProgramInterfaceiv)
+diff --git c/SimpleFPEWrapper/backend/loader.h i/SimpleFPEWrapper/backend/loader.h
+index b51e291..21ab804 100644
+--- c/SimpleFPEWrapper/backend/loader.h
++++ i/SimpleFPEWrapper/backend/loader.h
+@@ -472,6 +472,10 @@ namespace SFPEW {
+             GL_FUNC_TYPEDEF(void, glDispatchComputeIndirect, GLintptr indirect)
+             GL_FUNC_TYPEDEF(void, glDrawArraysIndirect, GLenum mode, const void* indirect)
+             GL_FUNC_TYPEDEF(void, glDrawElementsIndirect, GLenum mode, GLenum type, const void* indirect)
++            GL_FUNC_TYPEDEF(void, glMultiDrawArraysIndirect, GLenum mode, const void* indirect, GLsizei drawcount,
++                            GLsizei stride)
++            GL_FUNC_TYPEDEF(void, glMultiDrawElementsIndirect, GLenum mode, GLenum type, const void* indirect,
++                            GLsizei drawcount, GLsizei stride)
+             GL_FUNC_TYPEDEF(void, glFramebufferParameteri, GLenum target, GLenum pname, GLint param)
+             GL_FUNC_TYPEDEF(void, glGetFramebufferParameteriv, GLenum target, GLenum pname, GLint* params)
+             GL_FUNC_TYPEDEF(void, glGetProgramInterfaceiv, GLuint program, GLenum programInterface, GLenum pname,
+@@ -908,6 +912,8 @@ namespace SFPEW {
+             GL_FUNC_DECL(glDispatchComputeIndirect)
+             GL_FUNC_DECL(glDrawArraysIndirect)
+             GL_FUNC_DECL(glDrawElementsIndirect)
++            GL_FUNC_DECL(glMultiDrawArraysIndirect)
++            GL_FUNC_DECL(glMultiDrawElementsIndirect)
+             GL_FUNC_DECL(glFramebufferParameteri)
+             GL_FUNC_DECL(glGetFramebufferParameteriv)
+             GL_FUNC_DECL(glGetProgramInterfaceiv)
+diff --git c/SimpleFPEWrapper/fpe/types.h i/SimpleFPEWrapper/fpe/types.h
+index a0747b1..4a8c1e9 100644
+--- c/SimpleFPEWrapper/fpe/types.h
++++ i/SimpleFPEWrapper/fpe/types.h
+@@ -587,6 +587,10 @@ struct fixed_function_state_t {
+     // QUADS-from-arrays cache and must not be stomped with foreign indices.
+     GLuint fpe_element_ibo = 0;
+ 
++    // Draw commands the wrapper rewrote or moved out of client memory
++    // (indirect.cpp): a legacy primitive mode cannot reach the backend as is.
++    GLuint fpe_indirect_buffer = 0;
++
+     // Repeat-index cache for FPE-converted glDrawElements: apps redraw the
+     // same client-memory index pattern every frame (GUI widgets, glyph quads,
+     // chunk passes), so the second consecutive draw with byte-identical
+diff --git c/SimpleFPEWrapper/indirect.cpp i/SimpleFPEWrapper/indirect.cpp
+new file mode 100644
+index 0000000..90eff4c
+--- /dev/null
++++ i/SimpleFPEWrapper/indirect.cpp
+@@ -0,0 +1,242 @@
++// SimpleFPEWrapper - SimpleFPEWrapper/indirect.cpp
++// Copyright (c) 2026 MobileGL-Dev
++// Licensed under the GNU Lesser General Public License v3.0:
++//   https://www.gnu.org/licenses/gpl-3.0.txt
++//   https://www.gnu.org/licenses/lgpl-3.0.txt
++// SPDX-License-Identifier: LGPL-3.0-only
++// End of Source File Header
++
++#include "init.h"
++#include "log.h"
++
++#include "fpe/fpe.hpp"
++#include "fpe/drawing1x.h"
++
++#include <algorithm>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++
++// glDrawArraysIndirect and glMultiDrawArraysIndirect for the compatibility
++// contexts the wrapper emulates. Sodium's 1.12 descendants draw their chunk
++// regions with glMultiDrawArraysIndirect(GL_QUADS, ...) from a VAO and program
++// of their own. A core or ES backend has no quad primitive and drops such a
++// draw without a trace, which leaves a world with sky, entities and HUD but no
++// blocks. GL_QUADS is rewritten here into an indexed indirect draw of
++// triangles over the wrapper's quad index buffer, each command keeping its
++// instance range and moving its first vertex into baseVertex. The app's vertex
++// state is used as it is.
++
++namespace {
++
++struct ArraysCommand {
++    GLuint count;
++    GLuint instanceCount;
++    GLuint first;
++    GLuint baseInstance;
++};
++
++struct ElementsCommand {
++    GLuint count;
++    GLuint instanceCount;
++    GLuint firstIndex;
++    GLint baseVertex;
++    GLuint baseInstance;
++};
++
++static_assert(sizeof(ArraysCommand) == 16, "DrawArraysIndirectCommand is four words");
++static_assert(sizeof(ElementsCommand) == 20, "DrawElementsIndirectCommand is five words");
++
++// The mode a backend can take for every command at once, or GL_NONE when the
++// commands themselves need rewriting. QUAD_STRIP and POLYGON keep their
++// vertex order as TRIANGLE_STRIP and TRIANGLE_FAN.
++GLenum backendMode(GLenum mode) {
++    switch (mode) {
++    case GL_QUADS:
++        return GL_NONE;
++    case GL_QUAD_STRIP:
++        return GL_TRIANGLE_STRIP;
++    case GL_POLYGON:
++        return GL_TRIANGLE_FAN;
++    default:
++        return mode;
++    }
++}
++
++GLuint indirectBufferBinding() {
++    GLint buffer = 0;
++    if (g_glFuncs.glGetIntegerv != nullptr) g_glFuncs.glGetIntegerv(GL_DRAW_INDIRECT_BUFFER_BINDING, &buffer);
++    return static_cast<GLuint>(buffer);
++}
++
++// The commands, wherever they are: in the bound draw-indirect buffer at offset
++// `indirect`, or in client memory at `indirect` when none is bound, which a
++// compatibility context allows and a core backend does not.
++bool readCommands(GLuint appBuffer, const void* indirect, GLsizei drawcount, size_t step,
++                  std::vector<ArraysCommand>& out) {
++    const size_t bytes = static_cast<size_t>(drawcount - 1) * step + sizeof(ArraysCommand);
++    const uint8_t* source = nullptr;
++    thread_local std::vector<uint8_t> scratch;
++    if (appBuffer == 0) {
++        if (indirect == nullptr) return false;
++        source = static_cast<const uint8_t*>(indirect);
++    } else {
++        if (g_glFuncs.glMapBufferRange == nullptr || g_glFuncs.glUnmapBuffer == nullptr) return false;
++        void* mapped = g_glFuncs.glMapBufferRange(GL_DRAW_INDIRECT_BUFFER,
++                                                  static_cast<GLintptr>(reinterpret_cast<uintptr_t>(indirect)),
++                                                  static_cast<GLsizeiptr>(bytes), GL_MAP_READ_BIT);
++        if (mapped == nullptr) return false;
++        scratch.assign(static_cast<const uint8_t*>(mapped), static_cast<const uint8_t*>(mapped) + bytes);
++        g_glFuncs.glUnmapBuffer(GL_DRAW_INDIRECT_BUFFER);
++        source = scratch.data();
++    }
++    out.resize(static_cast<size_t>(drawcount));
++    for (GLsizei i = 0; i < drawcount; ++i)
++        std::memcpy(&out[static_cast<size_t>(i)], source + static_cast<size_t>(i) * step, sizeof(ArraysCommand));
++    return true;
++}
++
++// Uploads `bytes` into the wrapper's own draw-indirect buffer and leaves it
++// bound to GL_DRAW_INDIRECT_BUFFER.
++bool uploadOwnCommands(const void* data, size_t bytes) {
++    if (g_glFuncs.glBindBuffer == nullptr || g_glFuncs.glBufferData == nullptr) return false;
++    auto& st = g_glstate_c.fpe_state;
++    if (st.fpe_indirect_buffer == 0) {
++        if (g_glFuncs.glGenBuffers == nullptr) return false;
++        g_glFuncs.glGenBuffers(1, &st.fpe_indirect_buffer);
++        sfpewNoteInternalBuffer(st.fpe_indirect_buffer);
++        if (st.fpe_indirect_buffer == 0) return false;
++    }
++    g_glFuncs.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, st.fpe_indirect_buffer);
++    g_glFuncs.glBufferData(GL_DRAW_INDIRECT_BUFFER, static_cast<GLsizeiptr>(bytes), data, GL_STREAM_DRAW);
++    return true;
++}
++
++// Draws `drawcount` tightly packed commands from the bound draw-indirect
++// buffer, with the backend's multi-draw when it has one and one indirect draw
++// per command when it does not.
++void drawArraysCommands(GLenum mode, const void* offset, GLsizei drawcount, GLsizei stride) {
++    if (g_glFuncs.glMultiDrawArraysIndirect != nullptr) {
++        g_glFuncs.glMultiDrawArraysIndirect(mode, offset, drawcount, stride);
++        return;
++    }
++    if (g_glFuncs.glMultiDrawArraysIndirectEXT != nullptr) {
++        g_glFuncs.glMultiDrawArraysIndirectEXT(mode, offset, drawcount, stride);
++        return;
++    }
++    if (g_glFuncs.glDrawArraysIndirect == nullptr) return;
++    const size_t step = stride == 0 ? sizeof(ArraysCommand) : static_cast<size_t>(stride);
++    const uintptr_t base = reinterpret_cast<uintptr_t>(offset);
++    for (GLsizei i = 0; i < drawcount; ++i)
++        g_glFuncs.glDrawArraysIndirect(mode, reinterpret_cast<const void*>(base + static_cast<size_t>(i) * step));
++}
++
++void drawElementsCommands(GLenum type, GLsizei drawcount) {
++    if (g_glFuncs.glMultiDrawElementsIndirect != nullptr) {
++        g_glFuncs.glMultiDrawElementsIndirect(GL_TRIANGLES, type, nullptr, drawcount, 0);
++        return;
++    }
++    if (g_glFuncs.glMultiDrawElementsIndirectEXT != nullptr) {
++        g_glFuncs.glMultiDrawElementsIndirectEXT(GL_TRIANGLES, type, nullptr, drawcount, 0);
++        return;
++    }
++    if (g_glFuncs.glDrawElementsIndirect == nullptr) return;
++    for (GLsizei i = 0; i < drawcount; ++i)
++        g_glFuncs.glDrawElementsIndirect(
++            GL_TRIANGLES, type, reinterpret_cast<const void*>(static_cast<uintptr_t>(i) * sizeof(ElementsCommand)));
++}
++
++// GL_QUADS: every command becomes the same count of quad indices starting at
++// zero, offset by its first vertex.
++void drawQuadCommands(const std::vector<ArraysCommand>& commands) {
++    thread_local std::vector<ElementsCommand> converted;
++    converted.clear();
++    GLuint largest = 0;
++    for (const ArraysCommand& command : commands) {
++        const GLuint quadVertices = command.count - command.count % 4u;
++        if (quadVertices == 0 || command.instanceCount == 0) continue;
++        largest = std::max(largest, quadVertices);
++        converted.push_back({quadVertices / 4u * 6u, command.instanceCount, 0u,
++                             static_cast<GLint>(command.first), command.baseInstance});
++    }
++    if (converted.empty()) return;
++    if (g_glFuncs.glGetIntegerv == nullptr || g_glFuncs.glBindBuffer == nullptr ||
++        g_glFuncs.glBufferData == nullptr) {
++        return;
++    }
++
++    auto& st = g_glstate_c.fpe_state;
++    if (st.fpe_ibo == 0) {
++        if (g_glFuncs.glGenBuffers == nullptr) return;
++        g_glFuncs.glGenBuffers(1, &st.fpe_ibo);
++        sfpewNoteInternalBuffer(st.fpe_ibo);
++        if (st.fpe_ibo == 0) return;
++    }
++    const bool upload = prepare_quad_indices(static_cast<GLsizei>(largest), 0);
++
++    // Both bindings are the app's: the element one lives in its VAO.
++    GLint appElementBuffer = 0;
++    g_glFuncs.glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &appElementBuffer);
++    const GLuint appIndirectBuffer = indirectBufferBinding();
++
++    g_glFuncs.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, st.fpe_ibo);
++    st.fpe_ibo_bound = false;
++    if (upload) {
++        g_glFuncs.glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(quad_index_size_bytes()),
++                               quad_index_data(), GL_DYNAMIC_DRAW);
++    }
++    if (uploadOwnCommands(converted.data(), converted.size() * sizeof(ElementsCommand)))
++        drawElementsCommands(quad_index_type(), static_cast<GLsizei>(converted.size()));
++
++    g_glFuncs.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, appIndirectBuffer);
++    g_glFuncs.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(appElementBuffer));
++}
++
++void drawArraysIndirect(GLenum mode, const void* indirect, GLsizei drawcount, GLsizei stride) {
++    if (!sfpewEnsureBackend()) return;
++    (void)g_glstate; // strict resolve: everything below reads the snapshot
++    if (drawcount < 0 || stride < 0 || stride % 4 != 0 ||
++        (stride != 0 && static_cast<size_t>(stride) < sizeof(ArraysCommand))) {
++        g_glstate_c.set_error(GL_INVALID_VALUE);
++        return;
++    }
++    if (drawcount == 0) return;
++    // The draw consumes the app's program, VAO and buffers.
++    sfpewEntryBarrier();
++
++    const GLint program = sfpewLogicalProgram();
++    if (program != 0) sfpewFeedUserProgramUniforms(static_cast<GLuint>(program));
++
++    const GLuint appBuffer = indirectBufferBinding();
++    const size_t step = stride == 0 ? sizeof(ArraysCommand) : static_cast<size_t>(stride);
++    const GLenum direct = backendMode(mode);
++    if (direct != GL_NONE && appBuffer != 0) {
++        drawArraysCommands(direct, indirect, drawcount, stride);
++        return;
++    }
++
++    thread_local std::vector<ArraysCommand> commands;
++    if (!readCommands(appBuffer, indirect, drawcount, step, commands)) {
++        SFPEW_LOGW("indirect draw skipped: the commands could not be read");
++        return;
++    }
++    if (direct == GL_NONE) {
++        drawQuadCommands(commands);
++        return;
++    }
++    // Client-memory commands in a mode the backend takes: they only have to
++    // move into a buffer.
++    if (uploadOwnCommands(commands.data(), commands.size() * sizeof(ArraysCommand)))
++        drawArraysCommands(direct, nullptr, drawcount, 0);
++    g_glFuncs.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, appBuffer);
++}
++
++} // namespace
++
++void glDrawArraysIndirect(GLenum mode, const void* indirect) {
++    drawArraysIndirect(mode, indirect, 1, 0);
++}
++
++void glMultiDrawArraysIndirect(GLenum mode, const void* indirect, GLsizei drawcount, GLsizei stride) {
++    drawArraysIndirect(mode, indirect, drawcount, stride);
++}
+diff --git c/SimpleFPEWrapper/init.h i/SimpleFPEWrapper/init.h
+index 878fd33..28cf3b0 100644
+--- c/SimpleFPEWrapper/init.h
++++ i/SimpleFPEWrapper/init.h
+@@ -393,6 +393,9 @@ SFPEW_APIENTRY void glMultiDrawArrays(GLenum mode, const GLint* first, const GLs
+                                       GLsizei drawcount);
+ SFPEW_APIENTRY void glMultiDrawElements(GLenum mode, const GLsizei* count, GLenum type,
+                                         const GLvoid* const* indices, GLsizei drawcount);
++SFPEW_APIENTRY void glDrawArraysIndirect(GLenum mode, const void* indirect);
++SFPEW_APIENTRY void glMultiDrawArraysIndirect(GLenum mode, const void* indirect, GLsizei drawcount,
++                                              GLsizei stride);
+ SFPEW_APIENTRY void glBindBuffer(GLenum target, GLuint buffer);
+ SFPEW_APIENTRY void glDeleteBuffers(GLsizei n, const GLuint* buffers);
+ SFPEW_APIENTRY void glActiveTexture(GLenum texture);
+diff --git c/SimpleFPEWrapper/lookup.cpp i/SimpleFPEWrapper/lookup.cpp
+index d1ca716..89875a0 100644
+--- c/SimpleFPEWrapper/lookup.cpp
++++ i/SimpleFPEWrapper/lookup.cpp
+@@ -146,6 +146,11 @@ SFPEW_APIENTRY __eglMustCastToProperFunctionPointerType eglGetProcAddress(const
+     if (std::strcmp("glMultiDrawElementsEXT", name) == 0) {
+         return (__eglMustCastToProperFunctionPointerType)glMultiDrawElements;
+     }
++    // Indirect draws carry a primitive mode as well, and GL_QUADS has to be
++    // rewritten before a core or ES backend sees it (indirect.cpp).
++    GETPROC_IF_BACKEND(glDrawArraysIndirect, glDrawArraysIndirect)
++    GETPROC_IF_BACKEND(glMultiDrawArraysIndirect, glMultiDrawArraysIndirect)
++    GETPROC_IF_BACKEND(glMultiDrawArraysIndirectEXT, glMultiDrawArraysIndirect)
+     GETPROC(glClear, name)
+     GETPROC(glClearDepth, name)
+     GETPROC(glClearDepthf, name)
+diff --git c/docs/backend-profile.json i/docs/backend-profile.json
+index b530542..0091ac5 100644
+--- c/docs/backend-profile.json
++++ i/docs/backend-profile.json
+@@ -1,5 +1,5 @@
+ {
+-  "declared_entry_points": 377,
++  "declared_entry_points": 379,
+   "doc": "docs/backend-support.md",
+   "entry_points": [
+     "glActiveShaderProgram",
+@@ -227,11 +227,13 @@
+     "glMinSampleShading",
+     "glMultiDrawArrays",
+     "glMultiDrawArraysEXT",
++    "glMultiDrawArraysIndirect",
+     "glMultiDrawArraysIndirectEXT",
+     "glMultiDrawElements",
+     "glMultiDrawElementsBaseVertex",
+     "glMultiDrawElementsBaseVertexEXT",
+     "glMultiDrawElementsEXT",
++    "glMultiDrawElementsIndirect",
+     "glMultiDrawElementsIndirectEXT",
+     "glObjectLabel",
+     "glObjectPtrLabel",
+@@ -487,7 +489,7 @@
+     },
+     "glMultiDrawArraysIndirectEXT": {
+       "availability": "vendor/extension suffix: never core",
+-      "call_sites": 0
++      "call_sites": 1
+     },
+     "glMultiDrawElements": {
+       "availability": "GL 1.4 / ES: EXT_multi_draw_arrays",
+@@ -507,7 +509,7 @@
+     },
+     "glMultiDrawElementsIndirectEXT": {
+       "availability": "vendor/extension suffix: never core",
+-      "call_sites": 0
++      "call_sites": 1
+     },
+     "glObjectLabel": {
+       "availability": "GL 4.3 / ES 3.2",
+@@ -547,5 +549,5 @@
+     }
+   },
+   "profile": "desktop GL 3.2+ or GLES 3.0+",
+-  "universal": 336
++  "universal": 338
+ }

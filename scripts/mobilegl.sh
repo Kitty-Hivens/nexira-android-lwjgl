@@ -22,6 +22,7 @@ if [ ! -d "$SRC/.git" ]; then
 fi
 # Always start from the pinned tree so the patches apply to what they were made against
 git -C "$SRC" "${NOLFS[@]}" reset -q --hard
+git -C "$SRC" clean -q -fd
 git -C "$SRC" "${NOLFS[@]}" checkout -q "$COMMIT"
 git -C "$SRC" "${NOLFS[@]}" submodule update --init --depth 1 --recommend-shallow --jobs "$JOBS"
 # glslang wants the SPIR-V tools beside it, which its own script fetches at the versions it was tested with.
