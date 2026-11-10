@@ -163,6 +163,11 @@ void _glfwDispatchHostEventAndroid(_GLFWwindow* window, const _GLFWhostEvent* ev
         case NXHOST_EVENT_FOCUS:
             _glfw.android.focused = event->a ? GLFW_TRUE : GLFW_FALSE;
             _glfwInputWindowFocus(window, _glfw.android.focused);
+            // GLFW drops a cursor warp asked for without focus, and a game that lets the mouse go as it loses focus
+            // asks for exactly that, then waits for the move the warp would have brought (Cleanroom skips one). The
+            // move comes when the focus does, as it does where the pointer re-enters a desktop window.
+            if (_glfw.android.focused)
+                _glfwReportCursorAndroid(window);
             break;
 
         case NXHOST_EVENT_CLOSE:

@@ -6,6 +6,16 @@
 #define SURFACE_WAIT_MS 1000
 #define DRAIN_BATCH     256
 
+// How long a poll waits for the host while the window has no surface: a game keeps drawing in the background, and
+// nothing it draws is seen until the player comes back
+#define ICONIFIED_POLL_WAIT 0.05
+
+// Not in GLFW's EGL subset
+#define EGL_HEIGHT 0x3056
+#define EGL_WIDTH  0x3057
+
+typedef EGLSurface (APIENTRY * PFN_eglCreatePbufferSurface)(EGLDisplay,EGLConfig,const EGLint*);
+
 static void acquireMonitor(_GLFWwindow* window)
 {
     _glfwInputMonitorWindow(window->monitor, window);
@@ -47,10 +57,55 @@ static GLFWbool createEGLSurface(_GLFWwindow* window)
     return GLFW_TRUE;
 }
 
-// The EGL surface dies with the native window, so it goes first and the context is let go of if this thread had it
+// Tells the game where the cursor is, as a move, whether or not it moved since the last one
+//
+void _glfwReportCursorAndroid(_GLFWwindow* window)
+{
+    if (window->cursorMode == GLFW_CURSOR_DISABLED)
+        return;
+
+    window->virtualCursorPosX = _glfw.android.xcursor;
+    window->virtualCursorPosY = _glfw.android.ycursor;
+    if (window->callbacks.cursorPos)
+    {
+        window->callbacks.cursorPos((GLFWwindow*) window,
+                                    _glfw.android.xcursor,
+                                    _glfw.android.ycursor);
+    }
+}
+
+// A 1x1 surface the context stays current on while the window has none, made once and kept for the next time
+//
+static EGLSurface placeholderSurface(_GLFWwindow* window)
+{
+    static PFN_eglCreatePbufferSurface createPbuffer;
+    const EGLint attribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+
+    if (window->android.placeholder)
+        return window->android.placeholder;
+
+    if (!createPbuffer)
+    {
+        createPbuffer = (PFN_eglCreatePbufferSurface)
+            _glfwPlatformGetModuleSymbol(_glfw.egl.handle, "eglCreatePbufferSurface");
+        if (!createPbuffer)
+            return EGL_NO_SURFACE;
+    }
+
+    window->android.placeholder =
+        createPbuffer(_glfw.egl.display, window->context.egl.config, attribs);
+    return window->android.placeholder;
+}
+
+// The EGL surface dies with the native window, so it goes first. A game goes on drawing while it has no window, as it
+// would minimised on a desktop, and every call it makes then has to land in the context: textures, buffers and the
+// state the game keeps a copy of. So the context moves to the placeholder rather than being let go of. Only where no
+// placeholder can be made is it let go of, and then the game's view of its own state is lost until it rebuilds it.
 //
 static void releaseEGLSurface(_GLFWwindow* window)
 {
+    EGLSurface placeholder;
+
     if (!window->context.egl.surface)
         return;
 
@@ -58,7 +113,17 @@ static void releaseEGLSurface(_GLFWwindow* window)
         _glfwPlatformGetTls(&_glfw.contextSlot) == window;
 
     if (window->android.contextWasCurrent)
-        eglMakeCurrent(_glfw.egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    {
+        placeholder = placeholderSurface(window);
+        if (!placeholder ||
+            !eglMakeCurrent(_glfw.egl.display, placeholder, placeholder, window->context.egl.handle))
+        {
+            _glfwInputError(GLFW_PLATFORM_ERROR,
+                            "Android: Failed to keep the context current without a window: 0x%04x",
+                            (unsigned int) eglGetError());
+            eglMakeCurrent(_glfw.egl.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        }
+    }
 
     eglDestroySurface(_glfw.egl.display, window->context.egl.surface);
     window->context.egl.surface = EGL_NO_SURFACE;
@@ -128,7 +193,12 @@ static void applySurface(_GLFWwindow* window)
     if (window->context.client != GLFW_NO_API &&
         window->context.source != GLFW_OSMESA_CONTEXT_API)
     {
-        if (createEGLSurface(window) && window->android.contextWasCurrent)
+        // A surface the system took back before it could be used cannot carry one: the window stays iconified and the
+        // context where it was, and the next surface the host hands over is tried the same way
+        if (!createEGLSurface(window))
+            return;
+
+        if (window->android.contextWasCurrent)
         {
             eglMakeCurrent(_glfw.egl.display,
                            window->context.egl.surface,
@@ -161,14 +231,15 @@ static void processEvents(void)
         if (window->android.sizeUnannounced)
             announceSize(window);
 
-        // A desktop system reports a warped cursor as a move on the next poll, and games count on it: Cleanroom skips
-        // the next two moves after letting the mouse go, one of them meant to be this one, and without it a finger's
-        // first tap on a menu lands where the cursor was put instead of where the finger is
+        // Windows reports a warped cursor as a move on the next poll, and games written against it count on that:
+        // Cleanroom skips the next two moves after letting the mouse go, one of them meant to be this one, and
+        // without it a finger's first tap on a menu lands where the cursor was put instead of where the finger is.
+        // The move goes out even when the cursor was already there, the usual case after a pause menu, which is why
+        // this bypasses _glfwInputCursorPos and its check for an unchanged position.
         if (_glfw.android.cursorWarped)
         {
             _glfw.android.cursorWarped = GLFW_FALSE;
-            if (window->cursorMode != GLFW_CURSOR_DISABLED)
-                _glfwInputCursorPos(window, _glfw.android.xcursor, _glfw.android.ycursor);
+            _glfwReportCursorAndroid(window);
         }
     }
 
@@ -205,13 +276,33 @@ GLFWbool _glfwCreateWindowAndroid(_GLFWwindow* window,
     }
 
     // A surface exists only while the game is on screen, and a player may look at something else while a game loads.
-    // So there is no limit to this wait: the game stays here until they come back, and the host can still end it.
+    // So there is no limit to this wait: the game stays here until they come back or close it. What else arrives
+    // before the window exists has nobody to go to, except the focus, which the window starts with.
     for (;;)
     {
+        _GLFWhostEvent events[DRAIN_BATCH];
+        int count, i;
+
         nxhostWaitSurface(SURFACE_WAIT_MS);
         nxhostGetState(&state);
         if (state.surface)
             break;
+
+        do
+        {
+            count = nxhostDrain(events, DRAIN_BATCH);
+            for (i = 0;  i < count;  i++)
+            {
+                if (events[i].type == NXHOST_EVENT_FOCUS)
+                    _glfw.android.focused = events[i].a ? GLFW_TRUE : GLFW_FALSE;
+                else if (events[i].type == NXHOST_EVENT_CLOSE)
+                {
+                    _glfwInputError(GLFW_PLATFORM_ERROR,
+                                    "Android: The game was closed before it was shown");
+                    return GLFW_FALSE;
+                }
+            }
+        } while (count == DRAIN_BATCH);
     }
 
     if (_glfw.android.surface)
@@ -281,8 +372,17 @@ void _glfwDestroyWindowAndroid(_GLFWwindow* window)
     if (_glfw.android.window == window)
         _glfw.android.window = NULL;
 
+    // A warp the window did not live to report is not the next window's
+    _glfw.android.cursorWarped = GLFW_FALSE;
+
     if (window->context.destroy)
         window->context.destroy(window);
+
+    if (window->android.placeholder)
+    {
+        eglDestroySurface(_glfw.egl.display, window->android.placeholder);
+        window->android.placeholder = EGL_NO_SURFACE;
+    }
 }
 
 void _glfwSetWindowTitleAndroid(_GLFWwindow* window, const char* title)
@@ -473,6 +573,13 @@ GLFWbool _glfwWindowVisibleAndroid(_GLFWwindow* window)
 
 void _glfwPollEventsAndroid(void)
 {
+    _GLFWwindow* window = _glfw.android.window;
+
+    // A game polls once a frame. Without a surface none of its frames is seen, so each one waits a little, which keeps
+    // a game left in the background from spending the battery at full speed. Anything the host posts ends the wait.
+    if (window && window->android.iconified)
+        nxhostWait(ICONIFIED_POLL_WAIT);
+
     processEvents();
 }
 

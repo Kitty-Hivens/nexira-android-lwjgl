@@ -25,6 +25,7 @@ typedef struct _GLFWwindowAndroid
     GLFWbool        maximized;
     GLFWbool        contextWasCurrent;
     GLFWbool        sizeUnannounced;
+    EGLSurface      placeholder;
 } _GLFWwindowAndroid;
 
 // Android-specific global data
@@ -129,3 +130,4 @@ VkResult _glfwCreateWindowSurfaceAndroid(VkInstance instance, _GLFWwindow* windo
 void _glfwInitKeyTablesAndroid(void);
 int _glfwTranslateModsAndroid(int meta);
 void _glfwDispatchHostEventAndroid(_GLFWwindow* window, const _GLFWhostEvent* event);
+void _glfwReportCursorAndroid(_GLFWwindow* window);
