@@ -48,26 +48,29 @@ index b51e291..21ab804 100644
              GL_FUNC_DECL(glGetFramebufferParameteriv)
              GL_FUNC_DECL(glGetProgramInterfaceiv)
 diff --git c/SimpleFPEWrapper/fpe/types.h i/SimpleFPEWrapper/fpe/types.h
-index a0747b1..4a8c1e9 100644
+index a0747b1..42ea3bb 100644
 --- c/SimpleFPEWrapper/fpe/types.h
 +++ i/SimpleFPEWrapper/fpe/types.h
-@@ -587,6 +587,10 @@ struct fixed_function_state_t {
+@@ -587,6 +587,13 @@ struct fixed_function_state_t {
      // QUADS-from-arrays cache and must not be stomped with foreign indices.
      GLuint fpe_element_ibo = 0;
  
 +    // Draw commands the wrapper rewrote or moved out of client memory
 +    // (indirect.cpp): a legacy primitive mode cannot reach the backend as is.
 +    GLuint fpe_indirect_buffer = 0;
++    // Quad indices for those draws and how many quads they cover.
++    GLuint fpe_indirect_quad_ibo = 0;
++    size_t fpe_indirect_quad_count = 0;
 +
      // Repeat-index cache for FPE-converted glDrawElements: apps redraw the
      // same client-memory index pattern every frame (GUI widgets, glyph quads,
      // chunk passes), so the second consecutive draw with byte-identical
 diff --git c/SimpleFPEWrapper/indirect.cpp i/SimpleFPEWrapper/indirect.cpp
 new file mode 100644
-index 0000000..90eff4c
+index 0000000..27fb8ef
 --- /dev/null
 +++ i/SimpleFPEWrapper/indirect.cpp
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,281 @@
 +// SimpleFPEWrapper - SimpleFPEWrapper/indirect.cpp
 +// Copyright (c) 2026 MobileGL-Dev
 +// Licensed under the GNU Lesser General Public License v3.0:
@@ -117,15 +120,15 @@ index 0000000..90eff4c
 +static_assert(sizeof(ArraysCommand) == 16, "DrawArraysIndirectCommand is four words");
 +static_assert(sizeof(ElementsCommand) == 20, "DrawElementsIndirectCommand is five words");
 +
-+// The mode a backend can take for every command at once, or GL_NONE when the
-+// commands themselves need rewriting. QUAD_STRIP and POLYGON keep their
-+// vertex order as TRIANGLE_STRIP and TRIANGLE_FAN.
++// The mode a backend can take for every command as it stands, or GL_NONE when
++// the commands themselves need rewriting. POLYGON keeps its vertex order as
++// TRIANGLE_FAN. QUAD_STRIP does too as TRIANGLE_STRIP, but an odd trailing
++// vertex that ends no quad would add a triangle, so its counts are trimmed.
 +GLenum backendMode(GLenum mode) {
 +    switch (mode) {
 +    case GL_QUADS:
-+        return GL_NONE;
 +    case GL_QUAD_STRIP:
-+        return GL_TRIANGLE_STRIP;
++        return GL_NONE;
 +    case GL_POLYGON:
 +        return GL_TRIANGLE_FAN;
 +    default:
@@ -216,6 +219,41 @@ index 0000000..90eff4c
 +            GL_TRIANGLES, type, reinterpret_cast<const void*>(static_cast<uintptr_t>(i) * sizeof(ElementsCommand)));
 +}
 +
++// Binds a buffer of quad indices covering `quads` quads to GL_ELEMENT_ARRAY_BUFFER.
++// It is a buffer of its own rather than fpe_ibo: that one is the fixed-function
++// paths' cache, which init_fpe can replace under it, and its triangulation
++// follows glShadeModel, which the app's own program does not read. The split is
++// the one those paths use for smooth shading.
++bool bindQuadIndices(size_t quads) {
++    auto& st = g_glstate_c.fpe_state;
++    if (st.fpe_indirect_quad_ibo == 0) {
++        if (g_glFuncs.glGenBuffers == nullptr) return false;
++        g_glFuncs.glGenBuffers(1, &st.fpe_indirect_quad_ibo);
++        sfpewNoteInternalBuffer(st.fpe_indirect_quad_ibo);
++        if (st.fpe_indirect_quad_ibo == 0) return false;
++        st.fpe_indirect_quad_count = 0;
++    }
++    g_glFuncs.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, st.fpe_indirect_quad_ibo);
++    st.fpe_ibo_bound = false; // this bind landed in the app's VAO
++    if (quads <= st.fpe_indirect_quad_count) return true;
++
++    // Grown to the next power of two, so a world whose chunks keep getting
++    // denser reuploads a handful of times rather than on every new maximum.
++    size_t capacity = 1024;
++    while (capacity < quads) capacity *= 2;
++    std::vector<uint32_t> indices(capacity * 6u);
++    for (size_t q = 0; q < capacity; ++q) {
++        const uint32_t base = static_cast<uint32_t>(q * 4u);
++        uint32_t* out = &indices[q * 6u];
++        out[0] = base; out[1] = base + 1; out[2] = base + 2;
++        out[3] = base + 2; out[4] = base + 3; out[5] = base;
++    }
++    g_glFuncs.glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(indices.size() * sizeof(uint32_t)),
++                           indices.data(), GL_STATIC_DRAW);
++    st.fpe_indirect_quad_count = capacity;
++    return true;
++}
++
 +// GL_QUADS: every command becomes the same count of quad indices starting at
 +// zero, offset by its first vertex.
 +void drawQuadCommands(const std::vector<ArraysCommand>& commands) {
@@ -235,38 +273,38 @@ index 0000000..90eff4c
 +        return;
 +    }
 +
-+    auto& st = g_glstate_c.fpe_state;
-+    if (st.fpe_ibo == 0) {
-+        if (g_glFuncs.glGenBuffers == nullptr) return;
-+        g_glFuncs.glGenBuffers(1, &st.fpe_ibo);
-+        sfpewNoteInternalBuffer(st.fpe_ibo);
-+        if (st.fpe_ibo == 0) return;
-+    }
-+    const bool upload = prepare_quad_indices(static_cast<GLsizei>(largest), 0);
-+
 +    // Both bindings are the app's: the element one lives in its VAO.
 +    GLint appElementBuffer = 0;
 +    g_glFuncs.glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &appElementBuffer);
 +    const GLuint appIndirectBuffer = indirectBufferBinding();
 +
-+    g_glFuncs.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, st.fpe_ibo);
-+    st.fpe_ibo_bound = false;
-+    if (upload) {
-+        g_glFuncs.glBufferData(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLsizeiptr>(quad_index_size_bytes()),
-+                               quad_index_data(), GL_DYNAMIC_DRAW);
++    if (bindQuadIndices(largest / 4u) &&
++        uploadOwnCommands(converted.data(), converted.size() * sizeof(ElementsCommand))) {
++        drawElementsCommands(GL_UNSIGNED_INT, static_cast<GLsizei>(converted.size()));
 +    }
-+    if (uploadOwnCommands(converted.data(), converted.size() * sizeof(ElementsCommand)))
-+        drawElementsCommands(quad_index_type(), static_cast<GLsizei>(converted.size()));
 +
 +    g_glFuncs.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, appIndirectBuffer);
 +    g_glFuncs.glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, static_cast<GLuint>(appElementBuffer));
 +}
 +
++// GL_QUAD_STRIP: drawn as TRIANGLE_STRIP with each count trimmed to the
++// vertices that close a quad.
++void drawQuadStripCommands(std::vector<ArraysCommand>& commands) {
++    for (ArraysCommand& command : commands) {
++        command.count = command.count < 4u ? 0u : command.count - command.count % 2u;
++    }
++    const GLuint appIndirectBuffer = indirectBufferBinding();
++    if (uploadOwnCommands(commands.data(), commands.size() * sizeof(ArraysCommand)))
++        drawArraysCommands(GL_TRIANGLE_STRIP, nullptr, static_cast<GLsizei>(commands.size()), 0);
++    g_glFuncs.glBindBuffer(GL_DRAW_INDIRECT_BUFFER, appIndirectBuffer);
++}
++
 +void drawArraysIndirect(GLenum mode, const void* indirect, GLsizei drawcount, GLsizei stride) {
 +    if (!sfpewEnsureBackend()) return;
 +    (void)g_glstate; // strict resolve: everything below reads the snapshot
-+    if (drawcount < 0 || stride < 0 || stride % 4 != 0 ||
-+        (stride != 0 && static_cast<size_t>(stride) < sizeof(ArraysCommand))) {
++    // Any multiple of four is a valid stride: commands closer than their own
++    // size simply overlap.
++    if (drawcount < 0 || stride < 0 || stride % 4 != 0) {
 +        g_glstate_c.set_error(GL_INVALID_VALUE);
 +        return;
 +    }
@@ -290,8 +328,12 @@ index 0000000..90eff4c
 +        SFPEW_LOGW("indirect draw skipped: the commands could not be read");
 +        return;
 +    }
-+    if (direct == GL_NONE) {
++    if (mode == GL_QUADS) {
 +        drawQuadCommands(commands);
++        return;
++    }
++    if (mode == GL_QUAD_STRIP) {
++        drawQuadStripCommands(commands);
 +        return;
 +    }
 +    // Client-memory commands in a mode the backend takes: they only have to
