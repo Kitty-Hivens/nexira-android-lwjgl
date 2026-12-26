@@ -1,0 +1,120 @@
+diff --git i/CMakeLists.txt w/CMakeLists.txt
+index 1928e51..88faf97 100644
+--- i/CMakeLists.txt
++++ w/CMakeLists.txt
+@@ -375,6 +375,7 @@ set_option(SDL_OPENVR              "Use OpenVR video driver" OFF)
+ dep_option(SDL_KMSDRM              "Use KMS DRM video driver" ${UNIX_SYS} "SDL_VIDEO" OFF)
+ dep_option(SDL_KMSDRM_SHARED       "Dynamically load KMS DRM support" ON "SDL_KMSDRM;SDL_DEPS_SHARED" OFF)
+ set_option(SDL_OFFSCREEN           "Use offscreen video driver" ON)
++set_option(SDL_NXHOST              "Use the Nexira host core video driver" OFF)
+ dep_option(SDL_DUMMYCAMERA         "Support the dummy camera driver" ON SDL_CAMERA OFF)
+ option_string(SDL_BACKGROUNDING_SIGNAL "number to use for magic backgrounding signal or 'OFF'" OFF)
+ option_string(SDL_FOREGROUNDING_SIGNAL "number to use for magic foregrounding signal or 'OFF'" OFF)
+@@ -2095,8 +2096,11 @@ elseif(UNIX AND NOT APPLE AND NOT RISCOS AND NOT HAIKU)
+     endif()
+   endif()
+ 
+-  sdl_glob_sources("${SDL3_SOURCE_DIR}/src/misc/unix/*.c")
+-  set(HAVE_SDL_MISC TRUE)
++  # A phone has no xdg-open, and bionic's posix_spawn does not tell that a program was not there
++  if(NOT SDL_NXHOST)
++    sdl_glob_sources("${SDL3_SOURCE_DIR}/src/misc/unix/*.c")
++    set(HAVE_SDL_MISC TRUE)
++  endif()
+ 
+   if(SDL_POWER)
+     if(LINUX)
+@@ -3522,6 +3526,23 @@ endif()
+ # Platform-independent options
+ 
+ if(SDL_VIDEO)
++  if(SDL_NXHOST)
++    set(SDL_VIDEO_DRIVER_NXHOST 1)
++    # The NDK has no desktop OpenGL headers for the checks above to find, and SDL carries its own
++    set(SDL_VIDEO_OPENGL 1)
++    set(SDL_VIDEO_OPENGL_EGL 1)
++    set(SDL_VIDEO_RENDER_OGL 1)
++    sdl_glob_sources(
++      "${SDL3_SOURCE_DIR}/src/video/nxhost/*.c"
++      "${SDL3_SOURCE_DIR}/src/video/nxhost/*.h"
++    )
++    sdl_include_directories(PRIVATE "${NXHOST_INCLUDE_DIR}")
++    foreach(library EGL OPENGL GLESV2 GLESV1)
++      sdl_compile_definitions(PRIVATE "NXHOST_${library}_LIBRARY=\"${NXHOST_${library}_LIBRARY}\"")
++    endforeach()
++    sdl_link_dependency(nxhost LIBS "${NXHOST_LIBRARY}" android)
++    set(HAVE_SDL_VIDEO TRUE)
++  endif()
+   if(SDL_OFFSCREEN)
+     set(SDL_VIDEO_DRIVER_OFFSCREEN 1)
+     sdl_glob_sources(
+diff --git i/include/SDL3/SDL_platform_defines.h w/include/SDL3/SDL_platform_defines.h
+index 7963149..36ce14c 100644
+--- i/include/SDL3/SDL_platform_defines.h
++++ w/include/SDL3/SDL_platform_defines.h
+@@ -101,7 +101,7 @@
+ #define SDL_PLATFORM_LINUX 1
+ #endif
+ 
+-#if defined(ANDROID) || defined(__ANDROID__)
++#if (defined(ANDROID) || defined(__ANDROID__)) && !defined(SDL_ANDROID_AS_LINUX)
+ 
+ /**
+  * A preprocessor macro that is only defined if compiling for Android.
+diff --git i/include/build_config/SDL_build_config.h.cmake w/include/build_config/SDL_build_config.h.cmake
+index 17cb8f2..582adab 100644
+--- i/include/build_config/SDL_build_config.h.cmake
++++ w/include/build_config/SDL_build_config.h.cmake
+@@ -405,6 +405,7 @@
+ #cmakedefine SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC_GBM @SDL_VIDEO_DRIVER_KMSDRM_DYNAMIC_GBM@
+ #cmakedefine SDL_VIDEO_DRIVER_N3DS 1
+ #cmakedefine SDL_VIDEO_DRIVER_NGAGE 1
++#cmakedefine SDL_VIDEO_DRIVER_NXHOST 1
+ #cmakedefine SDL_VIDEO_DRIVER_OFFSCREEN 1
+ #cmakedefine SDL_VIDEO_DRIVER_PS2 1
+ #cmakedefine SDL_VIDEO_DRIVER_PSP 1
+diff --git i/src/video/SDL_egl.c w/src/video/SDL_egl.c
+index e26d31c..adf2fdf 100644
+--- i/src/video/SDL_egl.c
++++ w/src/video/SDL_egl.c
+@@ -73,6 +73,14 @@
+ #define DEFAULT_OGL_ES_PVR (vc4 ? "libGLES_CM.so.1" : "libbrcmGLESv2.so")
+ #define DEFAULT_OGL_ES     (vc4 ? "libGLESv1_CM.so.1" : "libbrcmGLESv2.so")
+ 
++#elif defined(SDL_VIDEO_DRIVER_NXHOST)
++// Named by the build, see scripts/sdl.sh
++#define DEFAULT_EGL        NXHOST_EGL_LIBRARY
++#define DEFAULT_OGL        NXHOST_OPENGL_LIBRARY
++#define DEFAULT_OGL_ES2    NXHOST_GLESV2_LIBRARY
++#define DEFAULT_OGL_ES_PVR NXHOST_GLESV1_LIBRARY
++#define DEFAULT_OGL_ES     NXHOST_GLESV1_LIBRARY
++
+ #elif defined(SDL_VIDEO_DRIVER_ANDROID) || defined(SDL_VIDEO_DRIVER_VIVANTE)
+ // Android
+ #define DEFAULT_EGL        "libEGL.so"
+diff --git i/src/video/SDL_sysvideo.h w/src/video/SDL_sysvideo.h
+index 1fdc5bf..d1bd953 100644
+--- i/src/video/SDL_sysvideo.h
++++ w/src/video/SDL_sysvideo.h
+@@ -544,6 +544,7 @@ extern VideoBootStrap Wayland_bootstrap;
+ extern VideoBootStrap VIVANTE_bootstrap;
+ extern VideoBootStrap Emscripten_bootstrap;
+ extern VideoBootStrap OFFSCREEN_bootstrap;
++extern VideoBootStrap NXHOST_bootstrap;
+ extern VideoBootStrap QNX_bootstrap;
+ extern VideoBootStrap OPENVR_bootstrap;
+ 
+diff --git i/src/video/SDL_video.c w/src/video/SDL_video.c
+index ce942bf..f51ad7b 100644
+--- i/src/video/SDL_video.c
++++ w/src/video/SDL_video.c
+@@ -86,6 +86,9 @@
+ 
+ // Available video drivers
+ static VideoBootStrap *bootstrap[] = {
++#ifdef SDL_VIDEO_DRIVER_NXHOST
++    &NXHOST_bootstrap,
++#endif
+ #ifdef SDL_VIDEO_DRIVER_PRIVATE
+     &PRIVATE_bootstrap,
+ #endif
