@@ -1,0 +1,17 @@
+diff --git i/libshaderc/CMakeLists.txt w/libshaderc/CMakeLists.txt
+index df9a88d..1bc63ba 100644
+--- i/libshaderc/CMakeLists.txt
++++ w/libshaderc/CMakeLists.txt
+@@ -72,6 +72,12 @@ set(SHADERC_LIBS
+ target_link_libraries(shaderc PRIVATE ${SHADERC_LIBS})
+ target_link_libraries(shaderc_shared PRIVATE ${SHADERC_LIBS})
+ 
++# LWJGL looks the C interfaces of glslang and SPIRV-Tools up in this library too, and the linker leaves out what nothing here calls
++add_dependencies(shaderc_shared glslang glslang-default-resource-limits SPIRV-Tools-static SPIRV-Tools-opt)
++target_link_options(shaderc_shared PRIVATE -Wl,--whole-archive
++  $<TARGET_FILE:glslang> $<TARGET_FILE:glslang-default-resource-limits>
++  $<TARGET_FILE:SPIRV-Tools-static> $<TARGET_FILE:SPIRV-Tools-opt> -Wl,--no-whole-archive)
++
+ shaderc_add_tests(
+   TEST_PREFIX shaderc
+   LINK_LIBS shaderc
