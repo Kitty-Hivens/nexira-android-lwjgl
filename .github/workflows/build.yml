@@ -38,7 +38,9 @@ jobs:
         id: pick
         run: |
           if [ "${GITHUB_REF_TYPE}" = tag ]; then
-            echo "version=${GITHUB_REF_NAME#lwjgl-}" >> "$GITHUB_OUTPUT"
+            # A second release for one LWJGL version is tagged lwjgl-<version>-r2, since the first is pinned by its digests
+            name="${GITHUB_REF_NAME#lwjgl-}"
+            echo "version=${name%-r[0-9]*}" >> "$GITHUB_OUTPUT"
           else
             echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
           fi
@@ -62,5 +64,5 @@ jobs:
           VERSION: ${{ steps.pick.outputs.version }}
         run: |
           gh release create "$GITHUB_REF_NAME" work/out/*.jar work/out/*.jar.sha256 \
-            --title "Natives for LWJGL $VERSION on Android" \
+            --title "Natives for LWJGL ${GITHUB_REF_NAME#lwjgl-} on Android" \
             --notes "The JNI libraries of LWJGL $VERSION for Android arm64, and the libraries the host adds to every release. Verify each download against its SHA-256 file."

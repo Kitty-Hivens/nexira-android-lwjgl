@@ -94,4 +94,4 @@ Everything lands under `work/out`: `lwjgl-<version>-natives-android-arm64.jar` a
 
 ## Releases
 
-A release is a tag `lwjgl-<version>` (for example `lwjgl-3.3.3`). The workflow builds it and attaches both archives and their SHA-256 files. The launcher pins the digests in its own source, with `scripts/pin-android-natives.py`.
+A release is a tag `lwjgl-<version>` (for example `lwjgl-3.3.3`). A later one for the same LWJGL version ends in `-r2`, `-r3` and so on, and the first stays as it was, because launchers already out hold its digests. The workflow builds it and attaches both archives and their SHA-256 files. The launcher pins the digests in its own source, with `scripts/pin-android-natives.py`.
